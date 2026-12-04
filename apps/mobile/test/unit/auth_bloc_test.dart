@@ -189,4 +189,28 @@ void main() {
 
     authBloc.add(AppleLoginEvent());
   });
+
+  test('emits [AuthLoadingState, PhoneOtpSentState] when PhoneOtpRequestedEvent succeeds', () async {
+    expectLater(
+      authBloc.stream,
+      emitsInOrder([
+        AuthLoadingState(),
+        const PhoneOtpSentState(phone: '+15550192834'),
+      ]),
+    );
+
+    authBloc.add(const PhoneOtpRequestedEvent(phone: '+15550192834'));
+  });
+
+  test('emits [AuthLoadingState, AuthenticatedState] when PhoneOtpVerifySubmittedEvent succeeds', () async {
+    expectLater(
+      authBloc.stream,
+      emitsInOrder([
+        AuthLoadingState(),
+        isA<AuthenticatedState>(),
+      ]),
+    );
+
+    authBloc.add(const PhoneOtpVerifySubmittedEvent(phone: '+15550192834', otpCode: '654321'));
+  });
 }

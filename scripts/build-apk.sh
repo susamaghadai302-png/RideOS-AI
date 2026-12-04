@@ -65,9 +65,9 @@ fi
 # 2. Read Google Maps API Key from root .env without printing secrets
 GOOGLE_MAPS_KEY=""
 if [ -f "$ROOT_DIR/.env" ]; then
-  GOOGLE_MAPS_KEY=$(grep -v '^#' "$ROOT_DIR/.env" | grep 'ANDROID_GOOGLE_MAPS_API_KEY' | cut -d '=' -f2- | tr -d '"' | tr -d "'" | xargs 2>/dev/null) || true
+  GOOGLE_MAPS_KEY=$(grep -E '^ANDROID_GOOGLE_MAPS_API_KEY=' "$ROOT_DIR/.env" | head -n 1 | cut -d '=' -f2- | sed -E 's/[[:space:]]+#.*$//' | tr -d '"' | tr -d "'" | xargs 2>/dev/null) || true
   if [ -z "$GOOGLE_MAPS_KEY" ]; then
-    GOOGLE_MAPS_KEY=$(grep -v '^#' "$ROOT_DIR/.env" | grep 'GOOGLE_MAPS_API_KEY' | cut -d '=' -f2- | tr -d '"' | tr -d "'" | xargs 2>/dev/null) || true
+    GOOGLE_MAPS_KEY=$(grep -E '^GOOGLE_MAPS_API_KEY=' "$ROOT_DIR/.env" | head -n 1 | cut -d '=' -f2- | sed -E 's/[[:space:]]+#.*$//' | tr -d '"' | tr -d "'" | xargs 2>/dev/null) || true
   fi
 fi
 
@@ -82,10 +82,10 @@ if [ -f "android/local.properties" ]; then
   fi
 fi
 
-DART_DEFINES="--dart-define=API_BASE_URL=$API_URL"
+DART_DEFINE_ARGS=("--dart-define=API_BASE_URL=$API_URL")
 if [ -n "$GOOGLE_MAPS_KEY" ] && [ "$GOOGLE_MAPS_KEY" != "YOUR_ACTUAL_GOOGLE_MAPS_API_KEY_HERE" ] && [ "$GOOGLE_MAPS_KEY" != "YOUR_GOOGLE_MAPS_API_KEY_HERE" ]; then
   echo "🗺️  Google Maps API Key: [CONFIGURED]"
-  DART_DEFINES="$DART_DEFINES --dart-define=GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_KEY --dart-define=ANDROID_GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_KEY"
+  DART_DEFINE_ARGS+=("--dart-define=GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_KEY" "--dart-define=ANDROID_GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_KEY")
 else
   echo "ℹ️  Google Maps API Key: [NOT CONFIGURED] (using vector fallback)"
 fi
@@ -97,7 +97,7 @@ echo "Profile:         ${PROFILE_UPPER}"
 echo "API Base URL:    ${API_URL}"
 echo "=================================================================="
 
-flutter build apk --release $DART_DEFINES
+flutter build apk --release "${DART_DEFINE_ARGS[@]}"
 
 APK_PATH="$ROOT_DIR/apps/mobile/build/app/outputs/flutter-apk/app-release.apk"
 

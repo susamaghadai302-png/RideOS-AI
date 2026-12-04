@@ -2,6 +2,7 @@ import 'package:rideos_mobile/core/design_system/lux_components.dart' hide RoadO
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -11,8 +12,10 @@ import '../../../../core/design_system/design_tokens.dart';
 import '../../../../core/design_system/roados_components.dart';
 import '../../../../core/design_system/premium_login_animations.dart';
 import '../../../../core/design_system/premium_navigation.dart';
+import '../../../../core/router/app_router.dart';
 import '../../../../core/services/lux_haptics_audio_service.dart';
 import '../../../../core/utils/constants.dart';
+import '../../../../core/utils/platform_web_helper.dart';
 import '../bloc/auth_bloc.dart';
 import '../bloc/auth_event.dart';
 import '../bloc/auth_state.dart';
@@ -258,7 +261,16 @@ class _LoginScreenState extends State<LoginScreen>
         listener: (context, state) {
           if (state is AuthenticatedState) {
             LuxAudioHapticsService.successPattern();
-            Navigator.of(context).popUntil((route) => route.isFirst);
+            if (kIsWeb) {
+              PlatformWebHelper.replaceUrl(AppRouter.dashboard);
+              SystemNavigator.routeInformationUpdated(uri: Uri.parse(AppRouter.dashboard));
+              Navigator.of(context).pushNamedAndRemoveUntil(
+                AppRouter.dashboard,
+                (route) => false,
+              );
+            } else {
+              Navigator.of(context).popUntil((route) => route.isFirst);
+            }
           }
           if (state is AuthFailureState) {
             LuxAudioHapticsService.errorImpact();

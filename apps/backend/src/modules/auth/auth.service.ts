@@ -1,4 +1,13 @@
-import { Injectable, Logger, ConflictException, UnauthorizedException, NotFoundException, BadRequestException, NotImplementedException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ConflictException,
+  UnauthorizedException,
+  NotFoundException,
+  BadRequestException,
+  NotImplementedException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -105,7 +114,8 @@ export class AuthService {
     }
 
     const verified = await this.oauthVerifier.verifyAppleIdentityToken(payload.identityToken);
-    const email = (payload.email?.trim().toLowerCase() || verified.email).trim().toLowerCase();
+    // Identity email comes only from the cryptographically verified token; never trust client-supplied email.
+    const email = verified.email.trim().toLowerCase();
     const fullName = payload.fullName?.trim() || verified.fullName || 'Unknown';
 
     let rider = await this.riderModel.findOne({ email });
@@ -124,10 +134,7 @@ export class AuthService {
       throw new BadRequestException('Refresh token is required');
     }
 
-    const refreshSecret =
-      this.configService.get<string>('JWT_REFRESH_SECRET') ||
-      this.configService.get<string>('JWT_SECRET') ||
-      'super_secret_rideos_jwt_key_2026';
+    const { refreshSecret } = this.getJwtSecrets();
 
     try {
       const payload = this.jwtService.verify<{ sub: string; email?: string; type?: string }>(
@@ -192,9 +199,23 @@ export class AuthService {
     throw new NotImplementedException('Email delivery is not currently configured.');
   }
 
+  private getJwtSecrets(): { accessSecret: string; refreshSecret: string } {
+    const isProduction =
+      (this.configService.get<string>('NODE_ENV') || process.env.NODE_ENV) === 'production';
+    const configuredAccess = this.configService.get<string>('JWT_SECRET')?.trim();
+    const configuredRefresh = this.configService.get<string>('JWT_REFRESH_SECRET')?.trim();
+
+    if (isProduction && (!configuredAccess || !configuredRefresh)) {
+      throw new InternalServerErrorException('JWT signing secrets are not configured for production.');
+    }
+
+    const accessSecret = configuredAccess || 'super_secret_rideos_jwt_key_2026';
+    const refreshSecret = configuredRefresh || accessSecret;
+    return { accessSecret, refreshSecret };
+  }
+
   private generateTokens(userId: string, email?: string) {
-    const accessSecret = this.configService.get<string>('JWT_SECRET') || 'super_secret_rideos_jwt_key_2026';
-    const refreshSecret = this.configService.get<string>('JWT_REFRESH_SECRET') || accessSecret;
+    const { accessSecret, refreshSecret } = this.getJwtSecrets();
     const accessExpiration = this.configService.get<string>('JWT_EXPIRATION') || '7d';
     const refreshExpiration = this.configService.get<string>('JWT_REFRESH_EXPIRATION') || '30d';
 

@@ -1566,6 +1566,77 @@ All automated test suites executed cleanly with zero failures across all compone
 - DNS / Secret Manager Modifications: **ZERO**.
 - Revisions Created: **ZERO**.
 
+---
+
+## 18. Master Production Recovery & Continuous Execution Consolidation
+
+- **Execution Date**: December 5, 2026
+- **Source Branch Baseline**: `feat/cloudrun-direct-vpc-static-egress` (`4a839d0`)
+- **Integration Branch**: `integration/production-recovery-consolidation`
+- **Main Reference Commit**: `eaa6a7d` (`origin/main`)
+- **Merged Security Audit Branch**: `origin/fix/phase0-production-truth` (`bc653b0`, 14 commits consolidated cleanly)
+
+### 18.1 Branch Preservation & Security Consolidation
+1. **Git Branch Reconciliation**:
+   - Confirmed `feat/cloudrun-direct-vpc-static-egress` (`4a839d0`) already incorporated `main` (`eaa6a7d`), `fix/audit-component-verification` (`5eba220`), `release/phase9-final-completion` (`1ddf137`), PRs #2–#6, and superseded `fix/ci-production-quality-gate` (`d5e00a7`), `automation/android-emulator-smoke` (`0cb2669`), and `automation/android-emulator-apk-delivery` (`64f2088`).
+   - Identified 14 unmerged security & production-truth commits on `origin/fix/phase0-production-truth` (`bc653b0`).
+   - Branched cleanly into `integration/production-recovery-consolidation` without destructive git history changes.
+2. **Backend OAuth, OTP & Secret Hardening**:
+   - `apps/backend/src/modules/auth/auth.controller.ts`: Added `@Throttle({ default: { limit: 3, ttl: 60_000 } })` on `POST /auth/otp`.
+   - `apps/backend/src/modules/auth/auth.service.ts`: Enforced Apple OAuth email solely from cryptographically verified tokens (ignoring client-supplied email overrides) and blocked silent JWT default secret fallback in `NODE_ENV=production`.
+   - `apps/backend/src/modules/auth/services/oauth-verifier.service.ts`: Enforced configured `GOOGLE_CLIENT_ID` / `APPLE_CLIENT_ID` audiences, `RS256` algorithm, finite future `exp`, non-empty `sub`, and verified email claims across JWKS & TokenInfo paths. Added 7 boundary unit tests in `oauth-verifier.service.spec.ts`.
+   - `apps/backend/src/modules/auth/services/sms-otp.service.ts`: Failed closed (`ServiceUnavailableException`) and purged stored OTP records on Twilio delivery errors; added TTL/attempt/Twilio-failure regression coverage in `auth.service.spec.ts`.
+   - `apps/backend/src/core/config/env.config.ts`: Enforced non-empty >=16-char production `JWT_SECRET` / `JWT_REFRESH_SECRET` validation alongside `env.config.spec.ts`.
+3. **Mobile Firebase Production Guard & Catalog Truth**:
+   - Created `apps/mobile/lib/core/config/production_firebase_guard.dart` (`isPlaceholder`, `validate`) and wired fail-closed `_ProductionBootstrapFailureApp` into `apps/mobile/lib/main.dart` for native mobile release builds while preserving Web SPA routing and skipping unconfigured Web Firebase client SDK initialization.
+   - Updated `apps/mobile/lib/core/vehicle_catalog/models/vehicle_catalog_models.dart` so missing metadata resolves cleanly (`modelYear: 0`, `fuelType: 'Unknown'`) instead of fabricating `2024`/`Petrol`.
+   - Upgraded `phase0_production_truth_enforcement_test.dart` and `production_truth_test.dart` from placeholder assertions to real source and invariant verification.
+
+### 18.2 Website, Hosting, Real OTP & Release Script Hardening
+1. **Firebase Hosting & Security Headers (`firebase.json`)**:
+   - Configured Google Cloud Run rewrite (`source: "/api/**"`, `run: { serviceId: "rideos-backend-api", region: "us-central1" }`) before SPA fallback (`"**"` -> `/index.html`).
+   - Removed wildcard `Access-Control-Allow-Origin: *` and configured strict transport/framing/content-type/referrer headers (`Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`).
+2. **Web Auth Routing & Real Phone OTP (`login_screen.dart`, `register_screen.dart`, `phone_otp_auth_screen.dart`, `auth_bloc.dart`)**:
+   - Removed the simulated `_autoDetectedOtp = '982041'` and fake phone prefill from `PhoneOtpAuthScreen`, wiring real `PhoneOtpRequestedEvent` / `PhoneOtpVerifySubmittedEvent` -> `/api/v1/auth/otp`.
+   - Fixed post-login, post-registration, and post-OTP navigation on `kIsWeb` so authenticated sessions navigate directly to `AppRouter.dashboard` with URL synchronization instead of remaining on `/login`, `/register`, or returning to `/landing`.
+   - Removed fallback fabrication (`2024` / `998`) on optional blank registration vehicle inputs.
+   - Updated `apps/mobile/web/index.html` Maps client-key lookup with same-origin `/api/v1/maps/client-key` fallback and strict JSON verification.
+   - Updated `scripts/puppeteer-tests/verify_web_preview_e2e.js` to validate security headers and SPA fallback protection across pre-rewrite and Cloud Run rewrite states.
+3. **Release Script Bug Fix (`scripts/build-web.sh`, `scripts/build-apk.sh`)**:
+   - Fixed multi-line `grep` collision between `GOOGLE_MAPS_API_KEY` and `ANDROID_GOOGLE_MAPS_API_KEY` in `.env` by anchoring (`^KEY=`, `head -n 1`), stripping inline comments safely, and using bash arrays instead of word-split strings.
+
+### 18.3 Complete Verification Gate Results
+
+| Verification Check | Command | Exit Code | Result / Evidence |
+| :--- | :--- | :--- | :--- |
+| **Workspace Dependencies** | `pnpm install --frozen-lockfile` | 0 | Clean (18 workspace projects synchronized) |
+| **Full Monorepo Validation** | `./scripts/validate.sh` | 0 | 16 packages built, Backend lint + build + 25 suites / 148 tests PASS, Flutter **930/930 PASS** |
+| **Strict Flutter Analyze** | `cd apps/mobile && flutter analyze` | 0 | **No issues found** (0 infos, 0 warnings, 0 errors) |
+| **AI, Voice & OBD-II Targeted Gate** | `flutter test` across 31 AI/voice/BLE/OBD/safety/offline specs | 0 | **196/196 passed** (Physical BLE/OBD dongle hardware remains `UNVERIFIED` pending live vehicle hardware) |
+| **Flutter Production Truth Tests** | `cd apps/mobile && flutter test test/unit/production_truth_test.dart` | 0 | **11/11 passed** |
+| **Flutter Web Release Build** | `./scripts/build-web.sh` | 0 | Compiled `apps/mobile/build/web` + injected Maps key |
+| **Chrome E2E (Live `https://rideos-ai.web.app`)** | `node scripts/puppeteer-tests/verify_web_preview_e2e.js` | 0 | **16 total: 13 PASS, 0 FAIL, 2 `BLOCKED_BY_BACKEND_UNAVAILABLE` (`api.rideos.ai`), 1 SKIPPED** |
+| **Chrome E2E (Local New `build/web`)** | Local static server + `verify_web_preview_e2e.js` | 0 | **16 total: 13 PASS, 0 FAIL, 2 `BLOCKED_BY_BACKEND_UNAVAILABLE` (`api.rideos.ai`), 1 SKIPPED** |
+| **Android Production Release APK** | `./scripts/build-apk.sh --prod` | 0 | Built & release-signed `app-release.apk` (107M, `ai.rideos.app`) |
+| **Android Emulator Smoke Test** | `.github/scripts/android-emulator-smoke.sh` (`Pixel_9_Pro`, API 35) | 0 | `integration_setup_test.dart` 1/1 PASS; release APK installed & stayed alive (PID 6254, 0 fatal crashes) |
+| **Cloud Run Deployment Safety** | `./scripts/test-cloud-run-deploy.sh` | 0 | **54 passed, 0 failed** |
+| **Canary Rollout Safety** | `./scripts/test-staged-canary-rollout.sh` | 0 | **181 passed, 0 failed** |
+| **Shell Syntax Validation** | `bash -n scripts/*.sh docker/*.sh .github/scripts/*.sh` | 0 | **14/14 scripts valid** |
+
+### 18.4 Live Cloud Run, DNS & External Blockers (December 5, 2026 Audit)
+- **Live Cloud Run Service (`rideos-backend-api`, `us-central1`)**:
+  - `rideos-backend-api-00004-xcj`: **99%** (unhealthy on DB: dynamic ephemeral egress)
+  - `rideos-backend-api-00009-4gt`: **1%** (`tag: candidate`, `https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app`, Ready=`True`, Direct VPC `rideos-vpc` / Cloud NAT static IP `34.172.212.158`)
+- **Cold-Start & Warm Probe Observation (`00009-4gt`)**:
+  - Initial probe at `2026-12-04T19:12:40Z` against scaled-to-zero instance (`minScale: 0`) aborted with `HTTP 500` during VPC/MongoDB Atlas SRV cold start before `[MongoDB] Connected successfully to database` completed at `19:12:48Z`.
+  - Subsequent warm probes (`stage 5 --dry-run` & `curl`) returned `HTTP 200 READY` (`mongodb: healthy`), `HTTP 401` on invalid `/auth/login` and unauthenticated `/vehicles`, and `HTTP 204` CORS preflight for `https://rideos-ai.web.app`. Operational recommendation: set `minScale: 1` prior to organic traffic promotion to eliminate scale-from-zero timeouts.
+- **Cloud Logging Observability Since 2026-11-15T10:56:29Z**:
+  - 83 logged requests (`00009-4gt`: 64, `00004-xcj`: 19): 71 `curl/8.9.1`, 9 `Googlebot/2.1` (`/robots.txt` -> 404), 3 `HeadlessChrome/157.0.0.0`. **Organic real-user traffic remains ZERO (0)**.
+- **External Remaining Blockers**:
+  1. **Azure DNS (`api.rideos.ai`)**: Authoritative query `dig @ns1-03.azure-dns.com api.rideos.ai` still returns `NXDOMAIN`; Cloud Run has no custom domain mappings. Requires Azure DNS CNAME (`api` -> `ghs.googlehosted.com`) or Cloud Run domain mapping + Firebase Hosting deployment (`firebase deploy --only hosting`) under explicit operator authorization.
+  2. **OAuth & SMS Env Secrets**: `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, and Twilio (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_PHONE`) are not provisioned on Cloud Run, so OAuth and SMS OTP endpoints fail closed as designed until configured.
+  3. **Physical Hardware Bench Test**: Two-wheeler BLE/OBD-II adapters pass all 196 software harness tests; physical motorcycle / dongle verification requires live physical hardware.
+
 
 
 

@@ -2,8 +2,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { UnauthorizedException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { AuthController } from './auth.controller';
 import { Rider } from '../riders/schemas/rider.schema';
 import { OAuthVerifierService } from './services/oauth-verifier.service';
 import { SmsOtpService } from './services/sms-otp.service';
@@ -114,10 +115,12 @@ describe('AuthService', () => {
 
     const result = await service.loginWithAppleOAuth({
       identityToken: 'valid-signed-apple-identity-token',
+      email: 'attacker-controlled@example.com',
     });
 
     expect(result).toBeDefined();
     expect(result.rider.email).toBe('apple.rider@privaterelay.appleid.com');
+    expect(result.rider.email).not.toBe('attacker-controlled@example.com');
     expect(result.tokens.accessToken).toBe('mock-jwt-token');
   });
 
@@ -189,6 +192,68 @@ describe('AuthService', () => {
 
     // 3. One-time passkey should be consumed
     await expect(service.verifyOtp(testPhone, actualCode)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('should reject expired SMS OTP records', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    try {
+      const testPhone = '+15550197777';
+      await service.requestOtp(testPhone);
+
+      jest.advanceTimersByTime(5 * 60 * 1000 + 1);
+
+      await expect(
+        service.verifyOtp(testPhone, '000000'),
+      ).rejects.toThrow(UnauthorizedException);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should invalidate an SMS OTP after three incorrect verification attempts', async () => {
+    const testPhone = '+15550196666';
+    await service.requestOtp(testPhone);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(
+        service.verifyOtp(testPhone, '000000'),
+      ).rejects.toThrow(UnauthorizedException);
+    }
+
+    await expect(
+      service.verifyOtp(testPhone, '000000'),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rate-limits the OTP request endpoint to three requests per minute', () => {
+    const handler = AuthController.prototype.requestOtp;
+
+    expect(Reflect.getMetadata('THROTTLER:LIMITdefault', handler)).toBe(3);
+    expect(Reflect.getMetadata('THROTTLER:TTLdefault', handler)).toBe(60_000);
+  });
+
+  it('fails closed and purges stored OTP when Twilio delivery fails', async () => {
+    const twilioPhone = '+15550195555';
+    const originalEnv = { ...process.env };
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 502,
+      text: async () => 'Bad Gateway',
+    } as unknown as Response);
+
+    try {
+      process.env.TWILIO_ACCOUNT_SID = 'AC_TEST_SID';
+      process.env.TWILIO_AUTH_TOKEN = 'test_auth_token';
+      process.env.TWILIO_FROM_PHONE = '+15550000000';
+
+      await expect(service.requestOtp(twilioPhone)).rejects.toThrow(ServiceUnavailableException);
+      expect((smsOtpService as any).otpStore.get(twilioPhone)).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      process.env = originalEnv;
+    }
   });
 
   it('should reject invalid SMS OTP code', async () => {

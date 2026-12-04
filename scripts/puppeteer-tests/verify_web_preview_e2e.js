@@ -202,13 +202,30 @@ const STATUS = {
       }
     }, TARGET_URL);
 
-    // /api/** must NEVER fall through to the SPA index.html with HTTP 200
+    // /api/** must NEVER fall through to the SPA index.html with HTTP 200;
+    // it must either return JSON (via Cloud Run rewrite) or HTTP 404/network block (pre-rewrite).
     const leakedHtmlSpa = spaFallbackCheck.status === 200 && spaFallbackCheck.isHtml;
-    const spaProtected = !leakedHtmlSpa && (spaFallbackCheck.status === 404 || spaFallbackCheck.error);
+    const isJsonApiResponse =
+      !spaFallbackCheck.isHtml &&
+      (spaFallbackCheck.contentType || '').includes('application/json');
+    const spaProtected =
+      !leakedHtmlSpa &&
+      (isJsonApiResponse || spaFallbackCheck.status === 404 || !!spaFallbackCheck.error);
     recordResult(
       '3a. SPA Fallback Protection (/api/** excludes HTML index.html)',
       spaProtected ? STATUS.PASS : STATUS.FAIL,
-      `HTTP ${spaFallbackCheck.status || 'N/A'}, isHtml: ${spaFallbackCheck.isHtml || false}`
+      `HTTP ${spaFallbackCheck.status || 'N/A'}, contentType: ${spaFallbackCheck.contentType || 'N/A'}, isHtml: ${spaFallbackCheck.isHtml || false}`
+    );
+
+    const responseHeaders = response ? response.headers() : {};
+    const hasSecurityHeaders =
+      !!responseHeaders['x-content-type-options'] &&
+      !!responseHeaders['x-frame-options'] &&
+      !!responseHeaders['strict-transport-security'];
+    recordResult(
+      '1c. Production Security Headers Present',
+      hasSecurityHeaders ? STATUS.PASS : STATUS.FAIL,
+      `x-content-type-options=${responseHeaders['x-content-type-options'] || 'missing'}, x-frame-options=${responseHeaders['x-frame-options'] || 'missing'}`
     );
 
     // -------------------------------------------------------------

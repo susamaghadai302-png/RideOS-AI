@@ -70,6 +70,26 @@ describe('validateEnv', () => {
     ).toThrow('[RideOS] FATAL: TIMESCALE_HOST must not point to localhost when TIMESCALE_ENABLED=true in production.');
   });
 
+  it('should reject empty or short JWT secrets in production', () => {
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        JWT_SECRET: '   ',
+        JWT_REFRESH_SECRET: 'a_very_strong_refresh_secret_that_is_long_2026!',
+        MONGO_URI: 'mongodb+srv://user:pass@cluster.mongodb.net/rideos',
+      }),
+    ).toThrow('[RideOS] FATAL: JWT_SECRET is set to an insecure default value.');
+
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        JWT_SECRET: 'short_secret',
+        JWT_REFRESH_SECRET: 'a_very_strong_refresh_secret_that_is_long_2026!',
+        MONGO_URI: 'mongodb+srv://user:pass@cluster.mongodb.net/rideos',
+      }),
+    ).toThrow('[RideOS] FATAL: JWT_SECRET must be at least 16 characters in production.');
+  });
+
   it('should accept valid production configuration with external services', () => {
     const env = validateEnv({
       NODE_ENV: 'production',

@@ -28,6 +28,8 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<DeleteBikeSubmittedEvent>(_onDeleteBikeSubmitted);
     on<SetPrimaryBikeSubmittedEvent>(_onSetPrimaryBikeSubmitted);
     on<ForgotPasswordSubmittedEvent>(_onForgotPasswordSubmitted);
+    on<PhoneOtpRequestedEvent>(_onPhoneOtpRequested);
+    on<PhoneOtpVerifySubmittedEvent>(_onPhoneOtpVerifySubmitted);
     on<LogoutEvent>(_onLogout);
 
     // Canonical Auth Failure listener (ADR-18): transitions to unauthenticated on session expiration
@@ -201,6 +203,32 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     try {
       await authRepository.forgotPassword(email: event.email.trim().toLowerCase());
       emit(ForgotPasswordSentState(email: event.email.trim()));
+    } catch (e) {
+      emit(AuthFailureState(errorMessage: _mapAuthError(e)));
+    }
+  }
+
+  Future<void> _onPhoneOtpRequested(PhoneOtpRequestedEvent event, Emitter<AuthState> emit) async {
+    if (state is AuthLoadingState) return;
+    emit(AuthLoadingState());
+    try {
+      final phone = event.phone.trim();
+      await authRepository.requestPhoneOtp(phone);
+      emit(PhoneOtpSentState(phone: phone));
+    } catch (e) {
+      emit(AuthFailureState(errorMessage: _mapAuthError(e)));
+    }
+  }
+
+  Future<void> _onPhoneOtpVerifySubmitted(PhoneOtpVerifySubmittedEvent event, Emitter<AuthState> emit) async {
+    if (state is AuthLoadingState) return;
+    emit(AuthLoadingState());
+    try {
+      final rider = await authRepository.loginWithPhoneOtp(
+        phone: event.phone.trim(),
+        otpCode: event.otpCode.trim(),
+      );
+      emit(AuthenticatedState(rider: rider));
     } catch (e) {
       emit(AuthFailureState(errorMessage: _mapAuthError(e)));
     }
