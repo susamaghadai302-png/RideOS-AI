@@ -5,7 +5,7 @@ import 'package:rideos_mobile/core/network/api_config.dart';
 
 void main() {
   group('ApiConfig.testHealth Strict Validation & SPA Fallback Protection', () {
-    const candidateUrl = 'https://api.rideos.ai/api/v1';
+    const candidateUrl = 'https://rideos-ai.web.app/api/v1';
 
     test('Case 1: Valid backend health JSON returns isReachable=true', () async {
       final client = MockClient((request) async {

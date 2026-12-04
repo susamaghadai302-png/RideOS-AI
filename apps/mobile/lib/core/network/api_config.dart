@@ -40,7 +40,7 @@ class ApiConfig {
   static const String kDefaultUsbBaseUrl = 'http://127.0.0.1:3000/api/v1';
   static const String kDefaultLanBaseUrl = String.fromEnvironment('LAN_API_BASE_URL', defaultValue: '');
   static const String kDefaultWebBaseUrl = 'http://localhost:3000/api/v1';
-  static const String kDefaultProdApiBaseUrl = 'https://api.rideos.ai/api/v1';
+  static const String kDefaultProdApiBaseUrl = 'https://rideos-ai.web.app/api/v1';
 
   static BackendConnectionMode _currentMode = BackendConnectionMode.auto;
   static String _activeBaseUrl = '';
@@ -154,21 +154,50 @@ class ApiConfig {
 
     // 1. WEB PLATFORM RESOLUTION
     if (isWeb) {
-      if (effectiveEnvUrl.isNotEmpty) {
-        return EndpointResolutionResult(
-          activeBaseUrl: effectiveEnvUrl,
-          mode: BackendConnectionMode.auto,
-        );
-      }
       final host = webBaseUri?.host.toLowerCase() ?? '';
-      if (host == 'localhost' || host == '127.0.0.1') {
+      final isLocalWeb = host == 'localhost' || host == '127.0.0.1';
+      final hasHttpOrigin =
+          webBaseUri != null &&
+          (webBaseUri.scheme == 'http' || webBaseUri.scheme == 'https') &&
+          webBaseUri.host.isNotEmpty;
+      final resolvedOriginBase = hasHttpOrigin
+          ? '${webBaseUri.origin}/api/v1'
+          : defaultProdUrl;
+
+      if (effectiveEnvUrl.isNotEmpty) {
+        if (effectiveEnvUrl.startsWith('/')) {
+          if (isLocalWeb) {
+            return const EndpointResolutionResult(
+              activeBaseUrl: kDefaultWebBaseUrl,
+              mode: BackendConnectionMode.auto,
+            );
+          }
+          final cleanPath = effectiveEnvUrl.replaceAll(RegExp(r'/+$'), '');
+          final origin = hasHttpOrigin
+              ? webBaseUri.origin
+              : Uri.parse(defaultProdUrl).origin;
+          return EndpointResolutionResult(
+            activeBaseUrl: '$origin$cleanPath',
+            mode: BackendConnectionMode.auto,
+          );
+        }
+
+        if (!isReleaseMode || isLocalWeb || isValidProductionEndpoint(effectiveEnvUrl)) {
+          return EndpointResolutionResult(
+            activeBaseUrl: effectiveEnvUrl,
+            mode: BackendConnectionMode.auto,
+          );
+        }
+      }
+
+      if (isLocalWeb) {
         return const EndpointResolutionResult(
           activeBaseUrl: kDefaultWebBaseUrl,
           mode: BackendConnectionMode.auto,
         );
       }
       return EndpointResolutionResult(
-        activeBaseUrl: defaultProdUrl,
+        activeBaseUrl: resolvedOriginBase,
         mode: BackendConnectionMode.auto,
       );
     }
@@ -269,15 +298,12 @@ class ApiConfig {
 
   static String _resolveWebBaseUrl() {
     const envUrl = String.fromEnvironment('API_BASE_URL', defaultValue: '');
-    if (envUrl.isNotEmpty) {
-      return envUrl;
-    }
-    final uri = Uri.base;
-    if (uri.host == 'localhost' || uri.host == '127.0.0.1') {
-      return kDefaultWebBaseUrl;
-    }
-    // Never fall through to the static hosting origin (which serves the Flutter SPA)
-    return kDefaultProdApiBaseUrl;
+    return resolveEndpointPolicy(
+      isWeb: true,
+      isReleaseMode: kReleaseMode,
+      envApiBaseUrl: envUrl,
+      webBaseUri: Uri.base,
+    ).activeBaseUrl;
   }
 
   static BackendConnectionMode get currentMode => _currentMode;

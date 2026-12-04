@@ -327,7 +327,7 @@ class _BackendDiagnosticsDialogState extends State<BackendDiagnosticsDialog> {
                         if (kReleaseMode && !ApiConfig.isValidProductionEndpoint(url)) {
                           showLuxSnack(
                             context,
-                            '❌ Production requires a valid public HTTPS URL (e.g. https://api.rideos.ai/api/v1)',
+                            '❌ Production requires a valid public HTTPS URL (e.g. https://rideos-ai.web.app/api/v1)',
                             variant: LuxSnackVariant.error,
                           );
                           return;

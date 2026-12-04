@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { MaintenanceLog, MaintenanceTaskType } from '@rideos/vehicle';
 
 @Injectable()
 export class MaintenanceService {
+  private readonly bikeOwners = new Map<string, string>();
   private readonly logs: MaintenanceLog[] = [
     {
       id: 'maint-1',
@@ -26,7 +27,11 @@ export class MaintenanceService {
     },
   ];
 
-  async getLogsForBike(bikeId: string): Promise<MaintenanceLog[]> {
+  async getLogsForBike(bikeId: string, ownerId?: string): Promise<MaintenanceLog[]> {
+    const existingOwner = this.bikeOwners.get(bikeId);
+    if (ownerId && existingOwner && existingOwner !== ownerId) {
+      throw new ForbiddenException('You are not authorized to access maintenance logs for this bike');
+    }
     return this.logs.filter((log) => log.bikeId === bikeId);
   }
 
@@ -36,7 +41,17 @@ export class MaintenanceService {
     currentOdometerKm: number,
     intervalKm: number = 500,
     notes?: string,
+    ownerId?: string,
   ): Promise<MaintenanceLog> {
+    const existingOwner = this.bikeOwners.get(bikeId);
+    if (ownerId) {
+      if (existingOwner && existingOwner !== ownerId) {
+        throw new ForbiddenException('You are not authorized to log maintenance for another rider bike');
+      }
+      if (!existingOwner) {
+        this.bikeOwners.set(bikeId, ownerId);
+      }
+    }
     const newLog: MaintenanceLog = {
       id: `maint-${Date.now()}`,
       bikeId,

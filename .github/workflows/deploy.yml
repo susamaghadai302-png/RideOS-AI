@@ -86,7 +86,7 @@ jobs:
       - name: Build Android Release APK
         env:
           ANDROID_GOOGLE_MAPS_API_KEY: ${{ secrets.ANDROID_GOOGLE_MAPS_API_KEY || secrets.GOOGLE_MAPS_API_KEY }}
-          API_BASE_URL: 'https://api.rideos.ai/api/v1'
+          API_BASE_URL: 'https://rideos-ai.web.app/api/v1'
         run: |
           cd apps/mobile
           dart_define_args=(--dart-define="API_BASE_URL=$API_BASE_URL")

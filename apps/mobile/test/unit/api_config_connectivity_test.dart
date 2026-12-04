@@ -60,14 +60,14 @@ void main() {
       expect(result.url, 'http://192.0.2.1:3000/api/v1');
     });
 
-    test('7. Production build profile endpoint constant is https://api.rideos.ai/api/v1', () {
-      expect(ApiConfig.kDefaultProdApiBaseUrl, 'https://api.rideos.ai/api/v1');
+    test('7. Production build profile endpoint constant is https://rideos-ai.web.app/api/v1', () {
+      expect(ApiConfig.kDefaultProdApiBaseUrl, 'https://rideos-ai.web.app/api/v1');
     });
 
     test('8. Explicit production endpoint override updates activeBaseUrl and ApiConstants', () async {
       await ApiConfig.setBaseUrl(ApiConfig.kDefaultProdApiBaseUrl);
-      expect(ApiConfig.activeBaseUrl, 'https://api.rideos.ai/api/v1');
-      expect(ApiConstants.baseUrl, 'https://api.rideos.ai/api/v1');
+      expect(ApiConfig.activeBaseUrl, 'https://rideos-ai.web.app/api/v1');
+      expect(ApiConstants.baseUrl, 'https://rideos-ai.web.app/api/v1');
     });
   });
 
@@ -137,6 +137,7 @@ void main() {
     });
 
     test('5. Valid production API endpoints are accepted without storage sanitization', () {
+      expect(ApiConfig.isValidProductionEndpoint('https://rideos-ai.web.app/api/v1'), isTrue);
       expect(ApiConfig.isValidProductionEndpoint('https://api.rideos.ai/api/v1'), isTrue);
       expect(ApiConfig.isValidProductionEndpoint('https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app/api/v1'), isTrue);
       expect(ApiConfig.isValidProductionEndpoint('https://app.rideos.ai'), isTrue);
@@ -264,6 +265,62 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('rideos_api_base_url_v2'), canaryEndpoint);
       expect(prefs.getString('rideos_api_mode_v2'), 'custom');
+    });
+
+    test('12. Web on Firebase Hosting resolves API from current origin using /api/v1', () {
+      final res = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: true,
+        webBaseUri: Uri.parse('https://rideos-ai.web.app/login'),
+      );
+      expect(res.activeBaseUrl, 'https://rideos-ai.web.app/api/v1');
+      expect(res.mode, BackendConnectionMode.auto);
+
+      final customHostRes = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: true,
+        envApiBaseUrl: '/api/v1',
+        webBaseUri: Uri.parse('https://app.rideos.ai/dashboard'),
+      );
+      expect(customHostRes.activeBaseUrl, 'https://app.rideos.ai/api/v1');
+    });
+
+    test('13. Web on localhost resolves to http://localhost:3000/api/v1 even with relative /api/v1 override', () {
+      final resDefault = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: false,
+        webBaseUri: Uri.parse('http://localhost:8080/#/login'),
+      );
+      expect(resDefault.activeBaseUrl, ApiConfig.kDefaultWebBaseUrl);
+
+      final resRelative = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: true,
+        envApiBaseUrl: '/api/v1',
+        webBaseUri: Uri.parse('http://127.0.0.1:4173/'),
+      );
+      expect(resRelative.activeBaseUrl, ApiConfig.kDefaultWebBaseUrl);
+    });
+
+    test('14. Web preserves explicit valid HTTPS API_BASE_URL override and rejects private LAN in hosted release mode', () {
+      final explicitOverride = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: true,
+        envApiBaseUrl: 'https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app/api/v1',
+        webBaseUri: Uri.parse('https://rideos-ai.web.app/'),
+      );
+      expect(
+        explicitOverride.activeBaseUrl,
+        'https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app/api/v1',
+      );
+
+      final rejectedLan = ApiConfig.resolveEndpointPolicy(
+        isWeb: true,
+        isReleaseMode: true,
+        envApiBaseUrl: 'http://192.168.1.50:3000/api/v1',
+        webBaseUri: Uri.parse('https://rideos-ai.web.app/'),
+      );
+      expect(rejectedLan.activeBaseUrl, 'https://rideos-ai.web.app/api/v1');
     });
   });
 }

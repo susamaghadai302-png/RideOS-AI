@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ReconstructDigitalTwinDto, SaveDigitalTwinDto } from './dto/digital_twin.dto';
 
 @Injectable()
@@ -24,7 +24,7 @@ export class DigitalTwinService {
     });
   }
 
-  async reconstruct(dto: ReconstructDigitalTwinDto) {
+  async reconstruct(dto: ReconstructDigitalTwinDto, ownerId?: string) {
     const twinId = `vt_${Date.now().toString(16)}`;
     const isScooter = (dto.category || '').toLowerCase().includes('scooter') || dto.model.toLowerCase().includes('scooter') || dto.model.toLowerCase().includes('activa') || dto.model.toLowerCase().includes('burgman');
 
@@ -79,40 +79,70 @@ export class DigitalTwinService {
         { name: 'Cockpit & Controls', pos: [0.0, 1.05, 0.45] },
       ],
       sourcePhotosPurged: false,
+      ...(ownerId ? { ownerId } : {}),
     };
 
     this.inMemoryTwins.set(twinId, result);
-    this.inMemoryTwins.set(dto.vehicleId, result);
+    if (ownerId) {
+      this.inMemoryTwins.set(`${ownerId}:${dto.vehicleId}`, result);
+    } else {
+      this.inMemoryTwins.set(dto.vehicleId, result);
+    }
     return result;
   }
 
-  async save(dto: SaveDigitalTwinDto) {
-    this.inMemoryTwins.set(dto.twinId, dto);
-    this.inMemoryTwins.set(dto.vehicleId, dto);
+  async save(dto: SaveDigitalTwinDto, ownerId?: string) {
+    const existing = this.inMemoryTwins.get(dto.twinId);
+    if (ownerId && existing?.ownerId && existing.ownerId !== ownerId) {
+      throw new ForbiddenException('You are not authorized to modify this Digital Twin');
+    }
+    const record = ownerId ? { ...dto, ownerId } : dto;
+    this.inMemoryTwins.set(dto.twinId, record);
+    if (ownerId) {
+      this.inMemoryTwins.set(`${ownerId}:${dto.vehicleId}`, record);
+    } else {
+      this.inMemoryTwins.set(dto.vehicleId, record);
+    }
     return { success: true, twinId: dto.twinId };
   }
 
-  async getById(id: string) {
-    const twin = this.inMemoryTwins.get(id);
+  async getById(id: string, ownerId?: string) {
+    const twin =
+      (ownerId ? this.inMemoryTwins.get(`${ownerId}:${id}`) : undefined) ||
+      this.inMemoryTwins.get(id);
     if (!twin) {
       throw new NotFoundException(`Digital Twin ${id} not found`);
+    }
+    const isSystemTwin = id === 'vt_mt09sp_system';
+    if (ownerId && !isSystemTwin && twin.ownerId && twin.ownerId !== ownerId) {
+      throw new ForbiddenException('You are not authorized to access this Digital Twin');
     }
     return twin;
   }
 
-  async delete(id: string) {
-    const twin = this.inMemoryTwins.get(id);
+  async delete(id: string, ownerId?: string) {
+    const twin =
+      (ownerId ? this.inMemoryTwins.get(`${ownerId}:${id}`) : undefined) ||
+      this.inMemoryTwins.get(id);
     if (twin) {
+      if (ownerId && (id === 'vt_mt09sp_system' || (twin.ownerId && twin.ownerId !== ownerId))) {
+        throw new ForbiddenException('You are not authorized to delete this Digital Twin');
+      }
       this.inMemoryTwins.delete(twin.twinId);
-      this.inMemoryTwins.delete(twin.vehicleId);
+      this.inMemoryTwins.delete(ownerId ? `${ownerId}:${twin.vehicleId}` : twin.vehicleId);
       return { success: true, deletedId: id };
     }
     throw new NotFoundException(`Digital Twin ${id} not found`);
   }
 
-  async purgePhotos(twinId: string) {
-    const twin = this.inMemoryTwins.get(twinId);
+  async purgePhotos(twinId: string, ownerId?: string) {
+    const twin =
+      (ownerId ? this.inMemoryTwins.get(`${ownerId}:${twinId}`) : undefined) ||
+      this.inMemoryTwins.get(twinId);
     if (twin) {
+      if (ownerId && twin.ownerId && twin.ownerId !== ownerId) {
+        throw new ForbiddenException('You are not authorized to purge photos for this Digital Twin');
+      }
       twin.sourcePhotosPurged = true;
       twin.sourceImageCount = 0;
       return { success: true, twinId, message: 'Source photos purged securely' };

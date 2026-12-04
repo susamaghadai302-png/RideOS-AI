@@ -8,14 +8,14 @@ if [ -f "$ROOT_DIR/.env" ]; then
   GOOGLE_MAPS_KEY=$(grep -E '^GOOGLE_MAPS_API_KEY=' "$ROOT_DIR/.env" | head -n 1 | cut -d '=' -f2- | sed -E 's/[[:space:]]+#.*$//' | tr -d '"' | tr -d "'" | xargs 2>/dev/null) || true
 fi
 
-API_URL="${API_BASE_URL:-https://api.rideos.ai/api/v1}"
+API_URL="${API_BASE_URL:-/api/v1}"
 DART_DEFINE_ARGS=("--dart-define=API_BASE_URL=$API_URL")
 
 if [ -n "$GOOGLE_MAPS_KEY" ] && [ "$GOOGLE_MAPS_KEY" != "YOUR_ACTUAL_GOOGLE_MAPS_API_KEY_HERE" ] && [ "$GOOGLE_MAPS_KEY" != "YOUR_GOOGLE_MAPS_API_KEY_HERE" ]; then
-  echo "🗺️  Injecting GOOGLE_MAPS_API_KEY and API_BASE_URL into Flutter Web release build..."
+  echo "🗺️  Injecting GOOGLE_MAPS_API_KEY and API_BASE_URL ($API_URL) into Flutter Web release build..."
   DART_DEFINE_ARGS+=("--dart-define=GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_KEY")
 else
-  echo "ℹ️  Building Flutter Web with production API endpoint: $API_URL..."
+  echo "ℹ️  Building Flutter Web with API endpoint routing: $API_URL (Hosting origin /api/v1; localhost -> http://localhost:3000/api/v1)..."
 fi
 
 cd "$ROOT_DIR/apps/mobile"

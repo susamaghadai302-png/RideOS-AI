@@ -1637,12 +1637,70 @@ All automated test suites executed cleanly with zero failures across all compone
   2. **OAuth & SMS Env Secrets**: `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, and Twilio (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_PHONE`) are not provisioned on Cloud Run, so OAuth and SMS OTP endpoints fail closed as designed until configured.
   3. **Physical Hardware Bench Test**: Two-wheeler BLE/OBD-II adapters pass all 196 software harness tests; physical motorcycle / dongle verification requires live physical hardware.
 
+---
 
+## 19. Phase 10 Closure & Production Recovery Directive (December 5, 2026 — Commit Pending on `integration/production-recovery-consolidation`)
 
+### 19.1 P0 — Consistent Production API Routing (Web Origin `/api/v1` & Android Release Hosting Endpoint)
+- Updated `apps/mobile/lib/core/network/api_config.dart`:
+  - Changed `kDefaultProdApiBaseUrl` from NXDOMAIN `https://api.rideos.ai/api/v1` to `https://rideos-ai.web.app/api/v1`.
+  - Updated `resolveEndpointPolicy` and `_resolveWebBaseUrl` so Web resolves `${webBaseUri.origin}/api/v1` on HTTP/HTTPS Hosting origins (e.g. `https://rideos-ai.web.app/api/v1` or `https://app.rideos.ai/api/v1`), preserves `http://localhost:3000/api/v1` on `localhost`/`127.0.0.1`, expands relative `/api/v1` overrides via current origin, honors explicit valid public HTTPS `API_BASE_URL` overrides, and rejects localhost/private LAN URLs in release mode on both Android and hosted Web.
+- Updated `apps/mobile/lib/core/config/app_config.dart`, `apps/mobile/lib/features/auth/presentation/dialogs/backend_diagnostics_dialog.dart`, `apps/mobile/web/index.html` (`['/api/v1/maps/client-key']`), `scripts/build-web.sh` (`API_URL="${API_BASE_URL:-/api/v1}"`), `scripts/build-apk.sh`, `.github/workflows/deploy.yml`, `apps/mobile/test/unit/api_config_connectivity_test.dart`, and `apps/mobile/test/unit/api_config_health_test.dart`.
+- Updated `scripts/puppeteer-tests/verify_web_preview_e2e.js` to resolve `API_BASE_URL` directly from `TEST_TARGET_URL`, check that loaded bundles avoid legacy `api.rideos.ai` (Check 13), distinguish HTTP `404` Hosting rewrite absence as `BLOCKED_BY_BACKEND_UNAVAILABLE`, and report skipped staging auth (`Check 9`) transparently without counting toward `PASS`.
 
+### 19.2 P0 — Backend Security, Public Exposure Audit & Firebase Hosting Rewrite Status
+- Created `apps/backend/src/core/auth/authenticated-user.util.ts` (`requireAuthenticatedUserId`, `assertRiderOwnership`) and attached `@UseGuards(JwtAuthGuard)` + rider ownership enforcement across:
+  - `DigitalTwinController` & `DigitalTwinService` (per-rider twin scoping, preserving shared `vt_mt09sp_system` read access)
+  - `PushNotificationsController`
+  - `RideHistoryController`
+  - `MaintenanceController` & `MaintenanceService`
+  - `TripPlannerController`
+  - `VehicleRegistryController.createUnverified` (keeping catalog `GET` routes intentionally public)
+  - `CloudSyncController`, `AnalyticsController`, and `DevicesController` (removed `'rider_default'` fallbacks and blocked `riderId='all'` cross-tenant reads)
+- Added `apps/backend/src/core/auth/controller-security.spec.ts`.
+- **Live Hosting Rewrite Truth**: `firebase.json` already routes `/api/**` -> Cloud Run `rideos-backend-api` (`us-central1`) prior to `** -> /index.html`, with Cloud Run ingress `all` and `roles/run.invoker` granted to `allUsers`; however live `GET https://rideos-ai.web.app/api/v1/health` still returned **`HTTP 404`**, confirming Hosting has **not yet been deployed remotely**. Audited deployment steps are documented in §19.6.
 
+### 19.3 P0 — Distributed OTP & Twilio Verify Architecture (No Process-Local Map, No Redis)
+- Created `apps/backend/src/modules/auth/schemas/otp-challenge.schema.ts` and `otp-rate-limit.schema.ts` with MongoDB TTL indexes and registered both in `auth.module.ts`.
+- Added `TWILIO_VERIFY_SERVICE_SID` to `apps/backend/src/core/config/env.config.ts`.
+- Rewrote `apps/backend/src/modules/auth/services/sms-otp.service.ts` to eliminate process-local `Map` OTP state:
+  - Enforces strict E.164 normalization (`^\+[1-9]\d{6,14}$`), 5-minute TTL, max 3 failed attempts, and distributed MongoDB send/verify rate limiting across Cloud Run instances.
+  - Supports Twilio Verify API (`Verifications` + `VerificationCheck`) alongside salted SHA-256 + `crypto.timingSafeEqual` MongoDB challenge verification and atomic `findOneAndUpdate` single-use claim (`consumed: false -> true`).
+  - Zero plaintext OTP storage or logging; fails closed on Twilio delivery errors or unconfigured production credentials.
+- Added `apps/backend/src/modules/auth/services/sms-otp.service.spec.ts` (including E.164, Twilio Verify, expiry, 3-attempt lock, 429 distributed throttling, replay rejection, and concurrent `Promise.all` race test) and updated `auth.service.spec.ts`.
 
+### 19.4 P1 — AI Provider Status Truthfulness & Memory Isolation
+- Updated `apps/backend/src/modules/ai_assistant/ai_assistant.service.ts` and `ai_assistant.controller.ts` so `/api/v1/ai/assistant/status` probes Gemini API reachability (`getVerifiedProviderStatus`) instead of classifying unverified keys or local structured fallback (`OFFLINE_FALLBACK`) as `CONNECTED`, tags `processQuery` responses with `provider` and `isFallback`, and enforces non-anonymous scoped `riderId` checks across memory and conversation operations.
+- Expanded `apps/backend/src/modules/ai_assistant/ai_assistant.service.spec.ts` with provider status truthfulness and cross-rider isolation assertions.
 
+### 19.5 P1 — Cloud Run Recovery Audit, Cold-Start Reproduction & `minScale=1` Trade-Off
+- **Live Read-Only Inspection**: `rideos-backend-api` (`us-central1`) remains unchanged at **`00004-xcj` = 99%**, **`00009-4gt` = 1%** (`candidate`), `minScale: 0`, `maxScale: 10`, `cpu-throttling: true`, `1000m` CPU, `1Gi` memory, Direct VPC `rideos-vpc`/`rideos-cloudrun-subnet` `all-traffic` egress.
+- **Candidate Cold/Warm Smoke Result (`https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app`)**:
+  - Cold-start `/api/v1/health`: timed out at `15.01s` (`HTTP 000`), then returned Cloud Run `HTTP 500` after `21.43s`.
+  - Warm `/api/v1/health` immediately after bootstrap: `HTTP 200` (`10.84s` init tail), followed by warm negative `POST /api/v1/auth/login`: **`HTTP 401` JSON in `0.76s`**.
+- **`minScale=1` vs Billing Impact (`us-central1` Request-Based Billing)**:
+  - Keeping `cpu-throttling: true` with `minScale=1` (1 vCPU + 1 GiB) bills idle rates (`$0.0000025`/vCPU-s + `$0.0000025`/GiB-s) over 30 days (`2,592,000s`): `$6.48` CPU + `$6.48` memory = **`~$12.96/month` gross** (`~$11–$13/month` accounting for free tier), compared to `$0/month` idle under `minScale=0` (at the cost of reproducible `21s HTTP 500` scale-from-zero failures) and `$51.84/month` gross under `cpu-throttling: false` instance-based billing.
+- **Missing Secret Manager Secrets (`gcloud secrets list`)**: Only `rideos-google-maps-api-key`, `rideos-google-routes-api-key`, `rideos-jwt-refresh-secret`, `rideos-jwt-secret`, and `rideos-mongo-uri` currently exist. `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_FROM_PHONE` are not provisioned yet.
 
+### 19.6 Audited Deployment Plan (Requires Explicit Operator Approval Before Execution)
+1. Provision missing Secret Manager entries (`rideos-gemini-api-key`, `rideos-google-client-id`, `rideos-apple-client-id`, `rideos-twilio-account-sid`, `rideos-twilio-auth-token`, `rideos-twilio-verify-service-sid`).
+2. Build & deploy new candidate revision from this consolidated branch (`./docker/cloud-run-deploy.sh` with `--no-traffic --tag=candidate`, setting `--min-instances=1` if ~$13/mo idle warm availability is approved) without modifying live 99/1 split until candidate verification completes.
+3. Verify warm candidate `/api/v1/health`, `/api/v1/ai/assistant/status`, OTP/OAuth flows, and staged rollout (`./scripts/staged-canary-rollout.sh`) only after operator approval.
+4. Deploy updated Web bundle & Firebase Hosting `/api/**` rewrite (`./scripts/build-web.sh && firebase deploy --only hosting`) and re-run `REQUIRE_LIVE_API=true node scripts/puppeteer-tests/verify_web_preview_e2e.js`.
 
+### 19.7 Full Verification Gate Results (Post-Final Edit)
+
+| Verification Check | Command | Exit Code | Observed Result |
+| :--- | :--- | :--- | :--- |
+| **Full Monorepo Validation** | `./scripts/validate.sh` | 0 | 16 packages built; Backend `tsc --noEmit`, `nest build`, **27/27 Jest suites / 160/160 tests PASS**; Flutter **933/933 PASS** |
+| **Strict Flutter Analyze** | `cd apps/mobile && flutter analyze` | 0 | **No issues found** (`4.5s`, 0 infos/warnings/errors) |
+| **Web Production Release Build** | `./scripts/build-web.sh` | 0 | Built `apps/mobile/build/web` (`main.dart.js`: 4 `rideos-ai.web.app/api/v1`, 0 `api.rideos.ai/api/v1`) |
+| **Android Production Release APK** | `./scripts/build-apk.sh --prod` | 0 | Built `app-release.apk` (`107M` / `111.8MB`, `ai.rideos.app`, `API_BASE_URL=https://rideos-ai.web.app/api/v1`) |
+| **APK Signature Verification** | `apksigner verify --verbose --print-certs ...app-release.apk` | 0 | **Verifies** (v2 scheme `true`, `CN=RideOS Pro`, SHA-256 `6ba5261d3cc6ce432092fa758d24132ec2e80fca35cf15917848f92ca24b5616`, SHA-1 `eebeed614e5aaf61d0a35d5a01c17517393980f0`) |
+| **Android Emulator Smoke** | `.github/scripts/android-emulator-smoke.sh` (`Pixel_9_Pro`, API 35) | 0 | `integration_setup_test.dart` **1/1 PASS**; `app-release.apk` installed & stayed running (`PID 4600`, 0 fatal crashes) |
+| **Chrome E2E (Live Hosting)** | `node scripts/puppeteer-tests/verify_web_preview_e2e.js` | 0 | **17 total: 13 PASS, 0 FAIL, 3 BLOCKED (`HTTP 404` undeployed `/api/**` rewrite & legacy bundle `api.rideos.ai`), 1 SKIPPED** (not counted as PASS) |
+| **Chrome E2E (Local `build/web`)** | Local server (`127.0.0.1:4173`) + `verify_web_preview_e2e.js` | 0 | **17 total: 14 PASS, 0 FAIL, 2 BLOCKED (localhost:3000 offline), 1 SKIPPED**, 0 requests to `api.rideos.ai` |
+| **Cloud Run Deployment Safety** | `./scripts/test-cloud-run-deploy.sh` | 0 | **54 passed, 0 failed** |
+| **Canary Rollout Safety** | `./scripts/test-staged-canary-rollout.sh` | 0 | **181 passed, 0 failed** |
+| **Shell Syntax Validation** | `bash -n scripts/*.sh docker/*.sh .github/scripts/*.sh` | 0 | All shell scripts valid |
 

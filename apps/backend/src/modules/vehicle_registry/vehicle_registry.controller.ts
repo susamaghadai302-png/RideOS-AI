@@ -1,5 +1,7 @@
-import { Controller, Get, Param, Query, Post, Body } from '@nestjs/common';
+import { Controller, Get, Param, Query, Post, Body, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth } from '@nestjs/swagger';
 import { VehicleRegistryService } from './vehicle_registry.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('vehicle-registry')
 export class VehicleRegistryController {
@@ -55,6 +57,8 @@ export class VehicleRegistryController {
     );
   }
 
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @Post('unverified')
   async createUnverified(@Body() data: any) {
     return this.registryService.createUnverified(data);

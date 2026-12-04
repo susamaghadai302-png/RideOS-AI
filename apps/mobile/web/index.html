@@ -87,7 +87,7 @@
         var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
         var endpoints = isLocal
           ? ['http://localhost:3000/api/v1/maps/client-key']
-          : ['https://api.rideos.ai/api/v1/maps/client-key', '/api/v1/maps/client-key'];
+          : ['/api/v1/maps/client-key'];
 
         (function tryNextEndpoint(idx) {
           if (idx >= endpoints.length) {

@@ -2,12 +2,65 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { UnauthorizedException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { Rider } from '../riders/schemas/rider.schema';
+import { OtpChallenge } from './schemas/otp-challenge.schema';
+import { OtpRateLimit } from './schemas/otp-rate-limit.schema';
 import { OAuthVerifierService } from './services/oauth-verifier.service';
 import { SmsOtpService } from './services/sms-otp.service';
+
+function createAtomicMongooseCollectionDouble() {
+  const docs: any[] = [];
+  const matches = (doc: any, filter: Record<string, any>) =>
+    Object.entries(filter).every(([key, val]) => {
+      if (val && typeof val === 'object' && !(val instanceof Date)) {
+        if ('$gt' in val) return new Date(doc[key]).getTime() > new Date(val.$gt).getTime();
+        if ('$lte' in val) return new Date(doc[key]).getTime() <= new Date(val.$lte).getTime();
+        if ('$lt' in val) return Number(doc[key]) < Number(val.$lt);
+      }
+      return doc[key] === val;
+    });
+
+  return {
+    docs,
+    findOne: async (filter: Record<string, any>) => {
+      const found = docs.find((d) => matches(d, filter));
+      return found ? { ...found } : null;
+    },
+    deleteMany: async (filter: Record<string, any>) => {
+      for (let i = docs.length - 1; i >= 0; i--) {
+        if (matches(docs[i], filter)) docs.splice(i, 1);
+      }
+      return { deletedCount: 1 };
+    },
+    findOneAndUpdate: async (
+      filter: Record<string, any>,
+      update: Record<string, any>,
+      options?: { upsert?: boolean; new?: boolean },
+    ) => {
+      let doc = docs.find((d) => matches(d, filter));
+      if (!doc && options?.upsert) {
+        doc = { _id: `mock-${docs.length + 1}`, ...filter };
+        if (update.$setOnInsert) Object.assign(doc, update.$setOnInsert);
+        docs.push(doc);
+      }
+      if (!doc) return null;
+      if (update.$set) Object.assign(doc, update.$set);
+      if (update.$inc) {
+        for (const [k, delta] of Object.entries(update.$inc)) {
+          doc[k] = (doc[k] || 0) + Number(delta);
+        }
+      }
+      return { ...doc };
+    },
+  };
+}
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -38,8 +91,13 @@ describe('AuthService', () => {
     } as Record<string, string>)[key]),
   };
 
+  const otpChallengeModel = createAtomicMongooseCollectionDouble();
+  const otpRateLimitModel = createAtomicMongooseCollectionDouble();
+
   beforeEach(async () => {
     mockRiderModel.findOne.mockReset();
+    otpChallengeModel.docs.length = 0;
+    otpRateLimitModel.docs.length = 0;
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -49,6 +107,14 @@ describe('AuthService', () => {
         {
           provide: getModelToken(Rider.name),
           useValue: mockRiderModel,
+        },
+        {
+          provide: getModelToken(OtpChallenge.name),
+          useValue: otpChallengeModel,
+        },
+        {
+          provide: getModelToken(OtpRateLimit.name),
+          useValue: otpRateLimitModel,
         },
         {
           provide: JwtService,
@@ -169,29 +235,32 @@ describe('AuthService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('should deliver and verify real SMS OTP passkey', async () => {
+  it('should deliver and verify real SMS OTP passkey via persistent challenge store without storing plaintext OTP', async () => {
     const testPhone = '+15550192834';
+    const expectedCode = '482915';
     mockRiderModel.findOne.mockResolvedValue(null);
+    jest.spyOn(smsOtpService as any, 'generateOtpCode').mockReturnValue(expectedCode);
 
     // 1. Request OTP
     const reqResult = await service.requestOtp(testPhone);
     expect(reqResult.success).toBe(true);
     expect(reqResult.otpRef).toContain('RIDEOS-OTP-');
 
-    // Extract stored code directly from SmsOtpService store for verification test
-    const record = (smsOtpService as any).otpStore.get(testPhone);
-    expect(record).toBeDefined();
-    const actualCode = record.code;
-    expect(actualCode).toHaveLength(6);
+    // Stored challenge in MongoDB must hold a SHA-256 hash and never plaintext OTP
+    const storedRecord = await otpChallengeModel.findOne({ phone: testPhone });
+    expect(storedRecord).toBeDefined();
+    expect(storedRecord.codeHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(storedRecord.codeHash).not.toContain(expectedCode);
+    expect(JSON.stringify(storedRecord)).not.toContain(expectedCode);
 
     // 2. Verify with correct code
-    const verifyResult = await service.verifyOtp(testPhone, actualCode);
+    const verifyResult = await service.verifyOtp(testPhone, expectedCode);
     expect(verifyResult.verified).toBe(true);
     expect(verifyResult.tokens.accessToken).toBe('mock-jwt-token');
     expect(verifyResult.rider.phone).toBe(testPhone);
 
     // 3. One-time passkey should be consumed
-    await expect(service.verifyOtp(testPhone, actualCode)).rejects.toThrow(UnauthorizedException);
+    await expect(service.verifyOtp(testPhone, expectedCode)).rejects.toThrow(UnauthorizedException);
   });
 
   it('should reject expired SMS OTP records', async () => {
@@ -249,7 +318,7 @@ describe('AuthService', () => {
       process.env.TWILIO_FROM_PHONE = '+15550000000';
 
       await expect(service.requestOtp(twilioPhone)).rejects.toThrow(ServiceUnavailableException);
-      expect((smsOtpService as any).otpStore.get(twilioPhone)).toBeUndefined();
+      expect(await otpChallengeModel.findOne({ phone: twilioPhone })).toBeNull();
     } finally {
       fetchSpy.mockRestore();
       process.env = originalEnv;

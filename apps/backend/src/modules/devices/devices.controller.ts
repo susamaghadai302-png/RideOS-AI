@@ -4,6 +4,7 @@ import { DevicesService } from './devices.service';
 import { ConnectDeviceDto } from './dto/connect-device.dto';
 import { StartTelemetrySessionDto, StopTelemetrySessionDto } from './dto/telemetry-session.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthenticatedRequest, requireAuthenticatedUserId } from '../../core/auth/authenticated-user.util';
 
 @ApiTags('Motorcycle Bluetooth & Fleet Diagnostic Telematics')
 @ApiBearerAuth()
@@ -20,8 +21,8 @@ export class DevicesController {
 
   @Post('devices/connect')
   @ApiOperation({ summary: 'Initiate telemetry session connection with target motorcycle device' })
-  async connectDevice(@Req() req: any, @Body() dto: ConnectDeviceDto) {
-    return this.devicesService.connectDevice(req.user?.userId || 'rider_default', dto);
+  async connectDevice(@Req() req: AuthenticatedRequest, @Body() dto: ConnectDeviceDto) {
+    return this.devicesService.connectDevice(requireAuthenticatedUserId(req), dto);
   }
 
   @Post('devices/disconnect')
@@ -62,14 +63,14 @@ export class DevicesController {
 
   @Post('telemetry/sessions')
   @ApiOperation({ summary: 'Start a new on-road ride telemetry recording session' })
-  async startSession(@Req() req: any, @Body() dto: StartTelemetrySessionDto) {
-    return this.devicesService.startSession(req.user?.userId || 'rider_default', dto);
+  async startSession(@Req() req: AuthenticatedRequest, @Body() dto: StartTelemetrySessionDto) {
+    return this.devicesService.startSession(requireAuthenticatedUserId(req), dto);
   }
 
   @Get('telemetry/sessions')
   @ApiOperation({ summary: 'List historical recorded telemetry sessions' })
-  async listSessions(@Req() req: any) {
-    return this.devicesService.listSessions(req.user?.userId || 'rider_default');
+  async listSessions(@Req() req: AuthenticatedRequest) {
+    return this.devicesService.listSessions(requireAuthenticatedUserId(req));
   }
 
   @Get('telemetry/sessions/:id')

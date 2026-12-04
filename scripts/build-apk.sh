@@ -23,7 +23,7 @@ for arg in "$@"; do
       echo ""
       echo "Build Profiles:"
       echo "  --prod, --production   Production release build profile."
-      echo "                         Sets API_BASE_URL to https://api.rideos.ai/api/v1."
+      echo "                         Sets API_BASE_URL to https://rideos-ai.web.app/api/v1."
       echo "                         Strictly rejects localhost and LAN IP fallbacks."
       echo "  --dev, --development   Development build profile (default)."
       echo "                         Uses .env configuration or auto-detected Mac LAN IP."
@@ -39,7 +39,7 @@ done
 # 1. Resolve and Validate API_BASE_URL per Build Profile
 if [ "$BUILD_PROFILE" = "prod" ]; then
   if [ -z "$API_URL" ]; then
-    API_URL="https://api.rideos.ai/api/v1"
+    API_URL="https://rideos-ai.web.app/api/v1"
   fi
 
   # Strict safety check: Never permit localhost or private LAN IP in production release builds
