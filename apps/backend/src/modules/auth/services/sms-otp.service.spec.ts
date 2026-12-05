@@ -49,6 +49,11 @@ function createSharedMongoModel() {
       }
       if (!doc) return null;
       if (update.$set) Object.assign(doc, update.$set);
+      if (update.$unset) {
+        for (const k of Object.keys(update.$unset)) {
+          delete doc[k];
+        }
+      }
       if (update.$inc) {
         for (const [k, delta] of Object.entries(update.$inc)) {
           doc[k] = (doc[k] || 0) + Number(delta);

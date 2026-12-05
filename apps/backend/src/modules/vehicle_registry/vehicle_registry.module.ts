@@ -16,6 +16,19 @@ export class VehicleRegistryModule implements OnModuleInit {
   constructor(private readonly registryService: VehicleRegistryService) {}
 
   async onModuleInit() {
-    await this.registryService.seedDemoRegistry();
+    const runSeed = () =>
+      this.registryService.seedDemoRegistry().catch((err: any) => {
+        console.warn(
+          `[VehicleRegistryModule] Initial taxonomy seeding deferred: ${err?.message || err}`,
+        );
+      });
+
+    // Avoid blocking HTTP listener startup in production cold starts before readiness probes start.
+    if (process.env.NODE_ENV === 'production') {
+      void runSeed();
+      return;
+    }
+
+    await runSeed();
   }
 }

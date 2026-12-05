@@ -300,8 +300,10 @@ export class SmsOtpService {
           attempts: 0,
           maxAttempts: this.MAX_ATTEMPTS,
           consumed: false,
-          consumedAt: undefined,
           expiresAt,
+        },
+        $unset: {
+          consumedAt: '',
         },
       },
       { upsert: true, new: true },
@@ -343,7 +345,7 @@ export class SmsOtpService {
 
     if (new Date(challenge.expiresAt).getTime() <= now.getTime()) {
       await this.otpChallengeModel.findOneAndUpdate(
-        { _id: challenge._id, consumed: false },
+        { _id: challenge._id, otpRef: challenge.otpRef, consumed: false },
         { $set: { consumed: true, consumedAt: now } },
       );
       throw new UnauthorizedException('Verification code has expired. Please request a new OTP.');
@@ -351,7 +353,7 @@ export class SmsOtpService {
 
     if (challenge.attempts >= challenge.maxAttempts) {
       await this.otpChallengeModel.findOneAndUpdate(
-        { _id: challenge._id, consumed: false },
+        { _id: challenge._id, otpRef: challenge.otpRef, consumed: false },
         { $set: { consumed: true, consumedAt: now } },
       );
       throw new UnauthorizedException('Too many failed attempts. This OTP has been invalidated. Please request a new one.');
@@ -377,7 +379,7 @@ export class SmsOtpService {
 
     if (!isMatch) {
       const incremented = await this.otpChallengeModel.findOneAndUpdate(
-        { _id: challenge._id, consumed: false },
+        { _id: challenge._id, otpRef: challenge.otpRef, consumed: false },
         { $inc: { attempts: 1 } },
         { new: true },
       );
@@ -385,7 +387,7 @@ export class SmsOtpService {
       const totalAttempts = incremented?.attempts ?? challenge.attempts + 1;
       if (totalAttempts >= challenge.maxAttempts) {
         await this.otpChallengeModel.findOneAndUpdate(
-          { _id: challenge._id, consumed: false },
+          { _id: challenge._id, otpRef: challenge.otpRef, consumed: false },
           { $set: { consumed: true, consumedAt: now } },
         );
         throw new UnauthorizedException('Invalid verification code. Maximum attempts exceeded.');
