@@ -125,6 +125,10 @@ export class DevicesService {
   }
 
   async getDeviceStatus(riderId: string, deviceId: string): Promise<DeviceRecord> {
+    // Provision the rider's own simulator on first direct lookup as well as on list/session calls.
+    if (deviceId === 'dev_sim_01') {
+      this.ensureSimulator(riderId);
+    }
     const device = this.getRiderDevices(riderId).get(deviceId);
     if (!device) {
       // Hide whether another rider owns this identifier.
