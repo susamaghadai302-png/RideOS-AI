@@ -1,14 +1,18 @@
 import 'dart:ui';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/design_system/roados_tokens.dart';
 import '../../../../core/design_system/roados_components.dart';
 import '../../../../core/design_system/lux_components.dart'
     hide RoadOSButton, RoadOSCard;
+import '../../../../core/router/app_router.dart';
 import '../../../../core/security/input_sanitizer.dart';
 import '../../../../core/services/lux_haptics_audio_service.dart';
+import '../../../../core/utils/platform_web_helper.dart';
 import '../bloc/auth_bloc.dart';
 import '../bloc/auth_event.dart';
 import '../bloc/auth_state.dart';
@@ -163,10 +167,10 @@ class _RegisterScreenState extends State<RegisterScreen>
                   ? _bikeModelController.text.trim()
                   : null,
               bikeYear: _showVehicleSection
-                  ? (int.tryParse(_bikeYearController.text) ?? 2024)
+                  ? int.tryParse(_bikeYearController.text.trim())
                   : null,
               engineCC: _showVehicleSection
-                  ? (int.tryParse(_engineCCController.text) ?? 998)
+                  ? int.tryParse(_engineCCController.text.trim())
                   : null,
             ),
           );
@@ -187,7 +191,13 @@ class _RegisterScreenState extends State<RegisterScreen>
             color: RoadOSColors.platinumWhite,
             size: 20,
           ),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () {
+            if (Navigator.of(context).canPop()) {
+              Navigator.pop(context);
+            } else if (kIsWeb) {
+              Navigator.of(context).pushReplacementNamed(AppRouter.landing);
+            }
+          },
         ),
         title: Text(
           'CREATE ACCOUNT',
@@ -247,9 +257,18 @@ class _RegisterScreenState extends State<RegisterScreen>
               ),
             );
           }
-          // AuthGate handles navigation on AuthenticatedState — no manual push needed.
           if (state is AuthenticatedState) {
             setState(() => _isSubmitting = false);
+            if (kIsWeb) {
+              PlatformWebHelper.replaceUrl(AppRouter.dashboard);
+              SystemNavigator.routeInformationUpdated(uri: Uri.parse(AppRouter.dashboard));
+              Navigator.of(context).pushNamedAndRemoveUntil(
+                AppRouter.dashboard,
+                (route) => false,
+              );
+            } else if (Navigator.of(context).canPop()) {
+              Navigator.of(context).popUntil((route) => route.isFirst);
+            }
           }
         },
         builder: (context, state) {

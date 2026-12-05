@@ -41,7 +41,9 @@ async function bootstrap() {
         isDevelopment &&
         (origin.startsWith('http://localhost:') ||
           origin.startsWith('http://127.0.0.1:'));
-      if (allowedOrigins.includes(origin) || localOriginAllowed) {
+      const firebasePreviewAllowed =
+        /^https:\/\/rideos-ai--[a-z0-9-]+\.web\.app$/i.test(origin);
+      if (allowedOrigins.includes(origin) || localOriginAllowed || firebasePreviewAllowed) {
         return callback(null, true);
       }
       return callback(new Error('CORS origin not allowed'), false);

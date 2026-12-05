@@ -41,3 +41,13 @@ class ForgotPasswordSentState extends AuthState {
   @override
   List<Object?> get props => [email];
 }
+
+/// Emitted when the backend confirms a one-time SMS OTP request succeeded.
+class PhoneOtpSentState extends AuthState {
+  final String phone;
+
+  const PhoneOtpSentState({required this.phone});
+
+  @override
+  List<Object?> get props => [phone];
+}

@@ -12,6 +12,8 @@ import { Pool } from 'pg';
 @ApiTags('Health & Monitoring')
 @Controller('health')
 export class HealthController {
+  private isReconnecting = false;
+
   constructor(
     @Optional() @InjectConnection() private readonly mongoConnection?: Connection,
     @Optional() @Inject(REDIS_CLIENT) private readonly redisClient?: Redis,
@@ -50,6 +52,21 @@ export class HealthController {
       } else {
         mongoStatus = 'disconnected';
         mongoError = `MongoDB is disconnected (readyState=${this.mongoConnection.readyState})`;
+        const uri = this.configService?.get<string>('MONGO_URI');
+        if (uri && this.mongoConnection.readyState === 0 && !this.isReconnecting) {
+          this.isReconnecting = true;
+          this.mongoConnection
+            .openUri(uri, {
+              serverSelectionTimeoutMS: 15000,
+              connectTimeoutMS: 15000,
+            })
+            .catch((err) => {
+              console.warn('[MongoDB] Background reconnect attempt failed:', err?.message || err);
+            })
+            .finally(() => {
+              this.isReconnecting = false;
+            });
+        }
       }
     } else {
       mongoStatus = 'disconnected';
@@ -211,28 +228,5 @@ export class HealthController {
       requestsPerMinute: null,
       cpuUsagePct: null,
     };
-  }
-
-  @Get('/egress-ip')
-  @ApiOperation({ summary: 'Outbound Egress IP Diagnostic' })
-  async getEgressIp() {
-    try {
-      const response = await fetch('https://api.ipify.org?format=json', {
-        headers: { 'User-Agent': 'RideOS-CloudRun-Egress-Check/1.0' },
-        signal: AbortSignal.timeout(5000),
-      });
-      const data: any = await response.json();
-      return {
-        service: 'RideOS-AI-Backend',
-        egressIp: data.ip,
-        timestamp: new Date().toISOString(),
-      };
-    } catch (err: any) {
-      return {
-        service: 'RideOS-AI-Backend',
-        error: err?.message || 'Failed to determine outbound IP',
-        timestamp: new Date().toISOString(),
-      };
-    }
   }
 }

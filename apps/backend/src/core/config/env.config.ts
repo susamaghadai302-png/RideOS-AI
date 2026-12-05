@@ -46,6 +46,7 @@ export const envSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_FROM_PHONE: z.string().optional(),
+  TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
@@ -63,18 +64,31 @@ export function validateEnv(config: Record<string, unknown>): EnvConfig {
 
   const env = result.data;
 
-  // Refuse to start in production with known-insecure default secrets.
+  // Refuse to start in production with known-insecure default or weak/empty secrets.
   if (env.NODE_ENV === 'production') {
-    if (INSECURE_JWT_DEFAULTS.includes(env.JWT_SECRET)) {
+    const trimmedJwtSecret = env.JWT_SECRET.trim();
+    if (!trimmedJwtSecret || INSECURE_JWT_DEFAULTS.includes(trimmedJwtSecret)) {
       throw new Error(
         '[RideOS] FATAL: JWT_SECRET is set to an insecure default value. ' +
         'Set a cryptographically random JWT_SECRET before deploying to production.',
       );
     }
-    if (INSECURE_JWT_DEFAULTS.includes(env.JWT_REFRESH_SECRET)) {
+    if (trimmedJwtSecret.length < 16) {
+      throw new Error(
+        '[RideOS] FATAL: JWT_SECRET must be at least 16 characters in production.',
+      );
+    }
+
+    const trimmedRefreshSecret = env.JWT_REFRESH_SECRET.trim();
+    if (!trimmedRefreshSecret || INSECURE_JWT_DEFAULTS.includes(trimmedRefreshSecret)) {
       throw new Error(
         '[RideOS] FATAL: JWT_REFRESH_SECRET is set to an insecure default value. ' +
         'Set a cryptographically random JWT_REFRESH_SECRET before deploying to production.',
+      );
+    }
+    if (trimmedRefreshSecret.length < 16) {
+      throw new Error(
+        '[RideOS] FATAL: JWT_REFRESH_SECRET must be at least 16 characters in production.',
       );
     }
     if (env.MONGO_URI.includes('localhost') || env.MONGO_URI.includes('127.0.0.1')) {

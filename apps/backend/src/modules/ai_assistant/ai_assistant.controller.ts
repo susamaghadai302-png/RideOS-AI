@@ -40,6 +40,9 @@ export class AiAssistantController {
 
   @Get('status')
   getStatus() {
+    if (typeof (this.aiService as any).getVerifiedProviderStatus === 'function') {
+      return this.aiService.getVerifiedProviderStatus();
+    }
     return this.aiService.getProviderStatus();
   }
 

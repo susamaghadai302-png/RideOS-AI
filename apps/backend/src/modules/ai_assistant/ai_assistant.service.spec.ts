@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { getModelToken } from '@nestjs/mongoose';
 import { AiAssistantService } from './ai_assistant.service';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AiConversation } from './schemas/ai-conversation.schema';
 import { AiMemory } from './schemas/ai-memory.schema';
 import { AiKnowledge } from './schemas/ai-knowledge.schema';
@@ -240,12 +240,103 @@ describe('AiAssistantService - Enterprise AI Engine Tests', () => {
     });
   });
 
-  describe('Provider Status & Capabilities', () => {
-    it('should report provider status and registered tools', () => {
-      const status = service.getProviderStatus();
-      expect(status.status).toBeDefined();
+  describe('Provider Status & Truthful Fallback Reporting', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('reports OFFLINE_FALLBACK without Gemini key and marks fallback queries as local fallback', async () => {
+      const status = await service.getVerifiedProviderStatus();
+      expect(status.status).toBe('OFFLINE_FALLBACK');
+      expect(status.provider).toBe('RideOS On-Device Structured Fallback');
+      expect(status.model).toBe('rule-based-v1');
+      expect(status.isCloudConnected).toBe(false);
+      expect(status.fallbackActive).toBe(true);
       expect(status.toolsRegistered).toContain('check_tire_pressure');
       expect(status.supportedLanguages).toEqual(['en', 'hi', 'hinglish', 'or']);
+
+      const res = await service.processQuery({ prompt: 'what is my speed?' });
+      expect((res as any).isFallback).toBe(true);
+      expect((res as any).provider).toBe('RideOS On-Device Structured Fallback');
+    });
+
+    it('never classifies failed or unverified Gemini key as CONNECTED, and reports CONNECTED only after live verification', async () => {
+      const keyConfigService = {
+        get: jest.fn((key: string) => (key === 'GEMINI_API_KEY' ? 'AIza_test_key' : undefined)),
+      } as unknown as ConfigService;
+      const keyedService = new AiAssistantService(
+        keyConfigService,
+        mockConversationModel,
+        mockMemoryModel,
+        mockKnowledgeModel,
+      );
+
+      // Before verification probe, status must be UNVERIFIED (never CONNECTED)
+      const initial = keyedService.getProviderStatus();
+      expect(initial.status).toBe('UNVERIFIED');
+      expect(initial.isCloudConnected).toBe(false);
+
+      // Failed upstream Gemini check falls back to OFFLINE_FALLBACK
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+      } as unknown as Response);
+
+      const failedStatus = await keyedService.getVerifiedProviderStatus(true);
+      expect(failedStatus.status).toBe('OFFLINE_FALLBACK');
+      expect(failedStatus.provider).toBe('RideOS On-Device Structured Fallback');
+      expect(failedStatus.isCloudConnected).toBe(false);
+      expect(failedStatus.fallbackReason).toBe('UPSTREAM_HTTP_401');
+
+      // Successful upstream Gemini check verifies CONNECTED state
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+      } as unknown as Response);
+
+      const connectedStatus = await keyedService.getVerifiedProviderStatus(true);
+      expect(connectedStatus.status).toBe('CONNECTED');
+      expect(connectedStatus.provider).toBe('Google Gemini AI');
+      expect(connectedStatus.isCloudConnected).toBe(true);
+      expect(connectedStatus.fallbackActive).toBe(false);
+    });
+
+    it('enforces account-isolated memory and conversation authorization boundaries', async () => {
+      // Anonymous/empty rider identities cannot read or mutate isolated AI memories
+      await expect(service.getMemories('anonymous-rider')).rejects.toThrow(UnauthorizedException);
+      await expect(service.getConversations('')).rejects.toThrow(UnauthorizedException);
+      await expect(service.deleteMemory('anonymous-rider', 'mem-123')).rejects.toThrow(UnauthorizedException);
+
+      // Cross-rider mutation / deletion attempt must scope query by riderId and reject when absent
+      mockMemoryModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      await expect(
+        service.updateMemory('rider-02', 'mem-rider-01', { value: 'HACKED' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockMemoryModel.findOneAndUpdate).toHaveBeenLastCalledWith(
+        { memoryId: 'mem-rider-01', riderId: 'rider-02' },
+        expect.any(Object),
+        { new: true },
+      );
+
+      mockMemoryModel.deleteOne.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
+      });
+      await expect(service.deleteMemory('rider-02', 'mem-rider-01')).rejects.toThrow(NotFoundException);
+      expect(mockMemoryModel.deleteOne).toHaveBeenLastCalledWith({
+        memoryId: 'mem-rider-01',
+        riderId: 'rider-02',
+      });
+
+      mockConversationModel.findOne.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      await expect(service.getConversation('rider-02', 'conv-rider-01')).rejects.toThrow(NotFoundException);
+      expect(mockConversationModel.findOne).toHaveBeenLastCalledWith({
+        conversationId: 'conv-rider-01',
+        riderId: 'rider-02',
+      });
     });
   });
 });

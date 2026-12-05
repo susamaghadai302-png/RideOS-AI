@@ -141,4 +141,26 @@ class ForgotPasswordSubmittedEvent extends AuthEvent {
   List<Object?> get props => [email];
 }
 
+class PhoneOtpRequestedEvent extends AuthEvent {
+  final String phone;
+
+  const PhoneOtpRequestedEvent({required this.phone});
+
+  @override
+  List<Object?> get props => [phone];
+}
+
+class PhoneOtpVerifySubmittedEvent extends AuthEvent {
+  final String phone;
+  final String otpCode;
+
+  const PhoneOtpVerifySubmittedEvent({
+    required this.phone,
+    required this.otpCode,
+  });
+
+  @override
+  List<Object?> get props => [phone, otpCode];
+}
+
 class LogoutEvent extends AuthEvent {}

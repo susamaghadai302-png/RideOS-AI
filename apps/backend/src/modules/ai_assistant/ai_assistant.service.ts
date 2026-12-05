@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -47,6 +47,8 @@ export class AiAssistantService {
   private readonly logger = new Logger(AiAssistantService.name);
   private readonly DEFAULT_CLOUD_MODEL = 'gemini-1.5-flash';
   private readonly TIMEOUT_MS = 8000;
+  private readonly STATUS_CACHE_TTL_MS = 60_000;
+  private cloudVerification: { verified: boolean; checkedAt: number; reason?: string } | null = null;
 
   constructor(
     private readonly configService: ConfigService,
@@ -71,7 +73,8 @@ export class AiAssistantService {
     // 1. Fetch user-consented memories (account isolation enforced)
     let memorySnippet = '';
     const userMemories: Array<{ key: string; value: string }> = [];
-    if (dto.includeMemories !== false && this.memoryModel) {
+    const hasScopedRider = !!riderId && riderId !== 'anonymous-rider';
+    if (dto.includeMemories !== false && this.memoryModel && hasScopedRider) {
       try {
         const memories = await this.memoryModel.find({ riderId, isConsentGranted: true }).limit(10).exec();
         if (memories && memories.length > 0) {
@@ -157,6 +160,8 @@ Strict Rules:
             confidence: validated.confidenceScore,
             language,
             citations: validated.citations,
+            provider: 'Google Gemini AI',
+            isFallback: false,
             timestamp: new Date().toISOString(),
           };
         }
@@ -172,6 +177,8 @@ Strict Rules:
 
     return {
       conversationId,
+      provider: 'RideOS On-Device Structured Fallback',
+      isFallback: true,
       ...fallback,
     };
   }
@@ -207,17 +214,38 @@ Strict Rules:
       clearTimeout(timeout);
 
       if (!response.ok) {
+        this.cloudVerification = {
+          verified: false,
+          checkedAt: Date.now(),
+          reason: `UPSTREAM_HTTP_${response.status}`,
+        };
         this.logger.warn(`Gemini upstream HTTP ${response.status}: ${response.statusText}`);
         return null;
       }
 
       const data = await response.json();
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) return null;
+      if (!text) {
+        this.cloudVerification = {
+          verified: false,
+          checkedAt: Date.now(),
+          reason: 'EMPTY_CANDIDATE_RESPONSE',
+        };
+        return null;
+      }
 
+      this.cloudVerification = {
+        verified: true,
+        checkedAt: Date.now(),
+      };
       return JSON.parse(text);
     } catch (err: any) {
       clearTimeout(timeout);
+      this.cloudVerification = {
+        verified: false,
+        checkedAt: Date.now(),
+        reason: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR',
+      };
       if (err.name === 'AbortError') {
         this.logger.warn(`Gemini API request timed out after ${this.TIMEOUT_MS}ms.`);
       }
@@ -274,18 +302,27 @@ Strict Rules:
   // AI MEMORY MANAGEMENT (USER-CONTROLLED, ACCOUNT ISOLATED)
   // =========================================================================
 
+  private assertScopedRiderId(riderId: string): string {
+    if (!riderId || typeof riderId !== 'string' || !riderId.trim() || riderId === 'anonymous-rider') {
+      throw new UnauthorizedException('Authenticated rider identity is required for isolated AI resources.');
+    }
+    return riderId.trim();
+  }
+
   async getMemories(riderId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.memoryModel) return [];
-    return this.memoryModel.find({ riderId }).sort({ updatedAt: -1 }).exec();
+    return this.memoryModel.find({ riderId: scopedRiderId }).sort({ updatedAt: -1 }).exec();
   }
 
   async createOrUpdateMemory(riderId: string, dto: CreateMemoryDto) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.memoryModel) {
       throw new BadRequestException('Memory storage unavailable.');
     }
 
     const memory = await this.memoryModel.findOneAndUpdate(
-      { riderId, key: dto.key },
+      { riderId: scopedRiderId, key: dto.key },
       {
         $set: {
           memoryId: `mem-${randomUUID()}`,
@@ -304,9 +341,10 @@ Strict Rules:
   }
 
   async updateMemory(riderId: string, memoryId: string, dto: UpdateMemoryDto) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.memoryModel) throw new BadRequestException('Memory storage unavailable.');
     const memory = await this.memoryModel.findOneAndUpdate(
-      { memoryId, riderId },
+      { memoryId, riderId: scopedRiderId },
       { $set: { ...dto, lastAccessedAt: new Date() } },
       { new: true },
     ).exec();
@@ -316,15 +354,17 @@ Strict Rules:
   }
 
   async deleteMemory(riderId: string, memoryId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.memoryModel) throw new BadRequestException('Memory storage unavailable.');
-    const res = await this.memoryModel.deleteOne({ memoryId, riderId }).exec();
+    const res = await this.memoryModel.deleteOne({ memoryId, riderId: scopedRiderId }).exec();
     if (res.deletedCount === 0) throw new NotFoundException('Memory item not found.');
     return { success: true, memoryId };
   }
 
   async clearAllMemories(riderId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.memoryModel) throw new BadRequestException('Memory storage unavailable.');
-    const res = await this.memoryModel.deleteMany({ riderId }).exec();
+    const res = await this.memoryModel.deleteMany({ riderId: scopedRiderId }).exec();
     return { success: true, count: res.deletedCount };
   }
 
@@ -397,20 +437,23 @@ Strict Rules:
   // =========================================================================
 
   async getConversations(riderId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.conversationModel) return [];
-    return this.conversationModel.find({ riderId }).sort({ updatedAt: -1 }).limit(20).exec();
+    return this.conversationModel.find({ riderId: scopedRiderId }).sort({ updatedAt: -1 }).limit(20).exec();
   }
 
   async getConversation(riderId: string, conversationId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.conversationModel) throw new NotFoundException('Conversation not found.');
-    const conv = await this.conversationModel.findOne({ conversationId, riderId }).exec();
+    const conv = await this.conversationModel.findOne({ conversationId, riderId: scopedRiderId }).exec();
     if (!conv) throw new NotFoundException('Conversation not found.');
     return conv;
   }
 
   async deleteConversation(riderId: string, conversationId: string) {
+    const scopedRiderId = this.assertScopedRiderId(riderId);
     if (!this.conversationModel) throw new NotFoundException('Conversation not found.');
-    const res = await this.conversationModel.deleteOne({ conversationId, riderId }).exec();
+    const res = await this.conversationModel.deleteOne({ conversationId, riderId: scopedRiderId }).exec();
     if (res.deletedCount === 0) throw new NotFoundException('Conversation not found.');
     return { success: true, conversationId };
   }
@@ -465,14 +508,100 @@ Strict Rules:
   // STATUS & AUDIT
   // =========================================================================
 
-  getProviderStatus() {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY') || this.configService.get<string>('GOOGLE_GEMINI_API_KEY');
+  async getVerifiedProviderStatus(forceProbe = false) {
+    await this.probeCloudConnectivity(forceProbe);
+    return this.getProviderStatus();
+  }
+
+  async probeCloudConnectivity(force = false): Promise<boolean> {
+    const apiKey =
+      this.configService.get<string>('GEMINI_API_KEY') ||
+      this.configService.get<string>('GOOGLE_GEMINI_API_KEY');
     const hasKey = !!(apiKey && apiKey !== 'YOUR_GEMINI_API_KEY_HERE');
 
+    if (!hasKey) {
+      this.cloudVerification = {
+        verified: false,
+        checkedAt: Date.now(),
+        reason: 'API_KEY_NOT_CONFIGURED',
+      };
+      return false;
+    }
+
+    if (
+      !force &&
+      this.cloudVerification &&
+      Date.now() - this.cloudVerification.checkedAt < this.STATUS_CACHE_TTL_MS
+    ) {
+      return this.cloudVerification.verified;
+    }
+
+    const modelId = this.configService.get<string>('GEMINI_MODEL_ID') || this.DEFAULT_CLOUD_MODEL;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'GET',
+          signal: controller.signal,
+        },
+      );
+      clearTimeout(timeout);
+      if (response.ok) {
+        this.cloudVerification = {
+          verified: true,
+          checkedAt: Date.now(),
+        };
+        return true;
+      }
+      this.cloudVerification = {
+        verified: false,
+        checkedAt: Date.now(),
+        reason: `UPSTREAM_HTTP_${response.status}`,
+      };
+      return false;
+    } catch (err: any) {
+      clearTimeout(timeout);
+      this.cloudVerification = {
+        verified: false,
+        checkedAt: Date.now(),
+        reason: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR',
+      };
+      return false;
+    }
+  }
+
+  getProviderStatus() {
+    const apiKey =
+      this.configService.get<string>('GEMINI_API_KEY') ||
+      this.configService.get<string>('GOOGLE_GEMINI_API_KEY');
+    const hasKey = !!(apiKey && apiKey !== 'YOUR_GEMINI_API_KEY_HERE');
+    const modelId = this.configService.get<string>('GEMINI_MODEL_ID') || this.DEFAULT_CLOUD_MODEL;
+    const isVerifiedCloud = hasKey && this.cloudVerification?.verified === true;
+    const hasFailedCheck = hasKey && this.cloudVerification?.verified === false;
+
+    const status = isVerifiedCloud
+      ? 'CONNECTED'
+      : hasKey && !hasFailedCheck
+        ? 'UNVERIFIED'
+        : 'OFFLINE_FALLBACK';
+
+    const provider = isVerifiedCloud
+      ? 'Google Gemini AI'
+      : hasKey && !hasFailedCheck
+        ? 'Google Gemini AI (Unverified)'
+        : 'RideOS On-Device Structured Fallback';
+
+    const model = isVerifiedCloud || (hasKey && !hasFailedCheck) ? modelId : 'rule-based-v1';
+
     return {
-      provider: hasKey ? 'Google Gemini AI' : 'RideOS On-Device Structured Fallback',
-      model: hasKey ? (this.configService.get<string>('GEMINI_MODEL_ID') || this.DEFAULT_CLOUD_MODEL) : 'rule-based-v1',
-      status: hasKey ? 'CONNECTED' : 'OFFLINE_FALLBACK',
+      provider,
+      model,
+      status,
+      isCloudConnected: isVerifiedCloud,
+      fallbackActive: !isVerifiedCloud,
+      ...(this.cloudVerification?.reason ? { fallbackReason: this.cloudVerification.reason } : {}),
       supportedLanguages: ['en', 'hi', 'hinglish', 'or'],
       toolsRegistered: ['check_tire_pressure', 'find_fuel_stations', 'check_vehicle_health', 'trigger_emergency_sos'],
       securityPolicies: ['PROMPT_INJECTION_FILTER', 'UNSAFE_INTENT_BARRIER', 'LOW_CONFIDENCE_GATE'],

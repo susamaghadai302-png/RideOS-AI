@@ -4,6 +4,8 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { Rider, RiderSchema } from '../riders/schemas/rider.schema';
+import { OtpChallenge, OtpChallengeSchema } from './schemas/otp-challenge.schema';
+import { OtpRateLimit, OtpRateLimitSchema } from './schemas/otp-rate-limit.schema';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
@@ -12,7 +14,11 @@ import { SmsOtpService } from './services/sms-otp.service';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Rider.name, schema: RiderSchema }]),
+    MongooseModule.forFeature([
+      { name: Rider.name, schema: RiderSchema },
+      { name: OtpChallenge.name, schema: OtpChallengeSchema },
+      { name: OtpRateLimit.name, schema: OtpRateLimitSchema },
+    ]),
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       useFactory: (configService: ConfigService) => ({
