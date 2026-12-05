@@ -4,32 +4,16 @@ import { MaintenanceLog, MaintenanceTaskType } from '@rideos/vehicle';
 @Injectable()
 export class MaintenanceService {
   private readonly bikeOwners = new Map<string, string>();
-  private readonly logs: MaintenanceLog[] = [
-    {
-      id: 'maint-1',
-      bikeId: 'bike-001',
-      taskType: 'CHAIN_LUBE',
-      performedAtKm: 12000,
-      performedAtDate: new Date().toISOString(),
-      nextDueKm: 12500,
-      isCompleted: true,
-      notes: 'Cleaned with degreaser and applied synthetic chain lube',
-    },
-    {
-      id: 'maint-2',
-      bikeId: 'bike-001',
-      taskType: 'OIL_CHANGE',
-      performedAtKm: 10000,
-      performedAtDate: new Date().toISOString(),
-      nextDueKm: 15000,
-      isCompleted: true,
-      notes: 'Replaced oil filter & 10W-40 full synthetic oil',
-    },
-  ];
+  // Never seed globally visible demo records. A record is only returned after
+  // a rider has claimed/registered that bike through an authenticated write.
+  private readonly logs: MaintenanceLog[] = [];
 
-  async getLogsForBike(bikeId: string, ownerId?: string): Promise<MaintenanceLog[]> {
+  async getLogsForBike(bikeId: string, ownerId: string): Promise<MaintenanceLog[]> {
     const existingOwner = this.bikeOwners.get(bikeId);
-    if (ownerId && existingOwner && existingOwner !== ownerId) {
+    if (!existingOwner) {
+      return [];
+    }
+    if (existingOwner !== ownerId) {
       throw new ForbiddenException('You are not authorized to access maintenance logs for this bike');
     }
     return this.logs.filter((log) => log.bikeId === bikeId);
@@ -43,15 +27,18 @@ export class MaintenanceService {
     notes?: string,
     ownerId?: string,
   ): Promise<MaintenanceLog> {
-    const existingOwner = this.bikeOwners.get(bikeId);
-    if (ownerId) {
-      if (existingOwner && existingOwner !== ownerId) {
-        throw new ForbiddenException('You are not authorized to log maintenance for another rider bike');
-      }
-      if (!existingOwner) {
-        this.bikeOwners.set(bikeId, ownerId);
-      }
+    if (!ownerId || !ownerId.trim()) {
+      throw new ForbiddenException('Authenticated rider ownership is required to record maintenance');
     }
+
+    const existingOwner = this.bikeOwners.get(bikeId);
+    if (existingOwner && existingOwner !== ownerId) {
+      throw new ForbiddenException('You are not authorized to log maintenance for another rider bike');
+    }
+    if (!existingOwner) {
+      this.bikeOwners.set(bikeId, ownerId);
+    }
+
     const newLog: MaintenanceLog = {
       id: `maint-${Date.now()}`,
       bikeId,
