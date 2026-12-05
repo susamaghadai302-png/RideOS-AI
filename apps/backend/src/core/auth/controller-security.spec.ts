@@ -1,10 +1,11 @@
 import 'reflect-metadata';
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { JwtAuthGuard } from '../../modules/auth/jwt-auth.guard';
 import { AnalyticsController } from '../../modules/analytics/analytics.controller';
 import { CloudSyncController } from '../../modules/cloud-sync/cloud-sync.controller';
 import { DevicesController } from '../../modules/devices/devices.controller';
+import { DevicesService } from '../../modules/devices/devices.service';
 import { DigitalTwinController } from '../../modules/digital_twin/digital_twin.controller';
 import { DigitalTwinService } from '../../modules/digital_twin/digital_twin.service';
 import { MaintenanceController } from '../../modules/maintenance/maintenance.controller';
@@ -65,6 +66,8 @@ describe('Backend Controller JWT & Ownership Boundaries', () => {
     await expect(analyticsCtrl.getFleetSummary({})).rejects.toThrow(UnauthorizedException);
     await expect(cloudSyncCtrl.getStatus({})).rejects.toThrow(UnauthorizedException);
     await expect(devicesCtrl.listSessions({})).rejects.toThrow(UnauthorizedException);
+    await expect(devicesCtrl.listDevices({})).rejects.toThrow(UnauthorizedException);
+    await expect(devicesCtrl.getStatus({}, 'dev_sim_01')).rejects.toThrow(UnauthorizedException);
   });
 
   it('blocks cross-rider access and global "all" listing on CloudSync, Analytics, RideHistory, and PushNotifications', async () => {
@@ -133,5 +136,37 @@ describe('Backend Controller JWT & Ownership Boundaries', () => {
     await expect(
       maintCtrl.logService(riderTwo, 'bike_r1m_private', 'CHAIN_LUBE' as any, 5100),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('scopes device, telemetry, diagnostics and session actions to the authenticated rider', async () => {
+    const riderOne = { user: { userId: 'rider-one' } };
+    const riderTwo = { user: { userId: 'rider-two' } };
+    const devicesCtrl = new DevicesController(new DevicesService());
+
+    await devicesCtrl.connectDevice(riderOne, {
+      deviceId: 'rider-one-obd',
+      deviceName: 'Rider One OBD',
+      protocolType: 'obd2_can',
+    } as any);
+
+    await expect(devicesCtrl.listDevices(riderTwo)).resolves.toEqual([
+      expect.objectContaining({ id: 'dev_sim_01' }),
+    ]);
+    await expect(devicesCtrl.getStatus(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.getCapabilities(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.getTelemetry(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.getDiagnostics(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.disconnectDevice(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.clearDiagnostics(riderTwo, 'rider-one-obd')).rejects.toThrow(NotFoundException);
+
+    const session = await devicesCtrl.startSession(riderOne, { deviceId: 'rider-one-obd' } as any);
+    await expect(devicesCtrl.getSession(riderTwo, session.sessionId)).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.stopSession(riderTwo, session.sessionId, {} as any)).rejects.toThrow(NotFoundException);
+    await expect(devicesCtrl.getSession(riderOne, session.sessionId)).resolves.toMatchObject({
+      userId: 'rider-one',
+    });
+    await expect(devicesCtrl.stopSession(riderOne, session.sessionId, {} as any)).resolves.toMatchObject({
+      status: 'COMPLETED',
+    });
   });
 });
