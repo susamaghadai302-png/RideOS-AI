@@ -488,10 +488,13 @@ const STATUS = {
               body: JSON.stringify({ email, password }),
             });
             const data = await res.json();
+            const tokenContainer =
+              (data && (data.tokens || (data.data && data.data.tokens))) || data || {};
+            const accessToken = tokenContainer.accessToken || tokenContainer.token;
             return {
               ok: res.ok,
               status: res.status,
-              hasAccessToken: !!(data.accessToken || data.token),
+              hasAccessToken: typeof accessToken === 'string' && accessToken.length > 0,
             };
           } catch (err) {
             return { networkError: true, message: err.toString() };

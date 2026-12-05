@@ -1704,3 +1704,45 @@ All automated test suites executed cleanly with zero failures across all compone
 | **Canary Rollout Safety** | `./scripts/test-staged-canary-rollout.sh` | 0 | **181 passed, 0 failed** |
 | **Shell Syntax Validation** | `bash -n scripts/*.sh docker/*.sh .github/scripts/*.sh` | 0 | All shell scripts valid |
 
+---
+
+## 20. Autonomous Execution Mission 01 — Production API Connectivity & Deployment Readiness (December 5, 2026)
+
+- **Baseline Verified**: `integration/production-recovery-consolidation` (`9cc9805c2f971c07770572f138b70c3593d09183`), PR `#7` (`https://github.com/susamaghadai302-png/RideOS-AI/pull/7`, open, clean/mergeable, 5/5 checks passed on `9cc9805`); `main` untouched (`eaa6a7df5adb2f1ef533a5b824d258a729cd3e43`).
+
+### 20.1 Confirmed Multi-Factor Root Cause
+1. **Live Hosting Release Drift (`2026-11-15 14:38:01`)**:
+   - `firebase hosting:channel:list --site=rideos-ai` confirmed the live Hosting release predates the `firebase.json` `/api/**` rewrite and updated Web bundle. Live `https://rideos-ai.web.app/api/v1/health` and `/api/v1/auth/login` still return Firebase Hosting `HTTP 404` HTML with legacy `access-control-allow-origin: *`, and live `/index.html` still requests `https://api.rideos.ai/api/v1/maps/client-key`.
+2. **Custom Domain DNS & Cloud Run Backend Target**:
+   - `host api.rideos.ai` returns `NXDOMAIN` (`3(NXDOMAIN)`), and Cloud Run has no custom domain mappings for `api.rideos.ai`.
+   - `firebase emulators:exec --only hosting` verified local `firebase.json` rewrites `/api/v1/health` -> `https://rideos-backend-api-aeoxwaaccq-uc.a.run.app`, returning **`HTTP 503 Service Unavailable`** because live Cloud Run traffic still routes **99%** to unhealthy `rideos-backend-api-00004-xcj` (dynamic ephemeral IP blocked by MongoDB Atlas) and **1%** to `rideos-backend-api-00009-4gt`. Deploying Hosting alone before cutting Cloud Run traffic off `00004-xcj` would expose 99% `HTTP 503` failures.
+3. **Cloud Run Candidate Cold-Start Latency (`00009-4gt`)**:
+   - Live candidate `00009-4gt` required **`58.29s`** on cold start (`uptimeSeconds: 55.14s`) before returning `HTTP 200` because `DatabaseModule` used `lazyConnection: true` without startup warmup (deferring MongoDB connection until after `startupProbe.initialDelaySeconds: 15` / `periodSeconds: 10`), and pre-`dc09a53` container image blocked port `3000` for ~20s in `OnModuleInit` seeds.
+
+### 20.2 Changes Implemented (Zero Infrastructure / Cost Mutations)
+- `apps/backend/src/database/database.module.ts` & `apps/backend/src/database/database.module.spec.ts`: Added non-blocking `OnModuleInit` MongoDB warmup (`openUri` in background when `NODE_ENV !== 'test'` and `MONGO_URI` configured) so TLS/SRV handshake begins immediately on boot without blocking HTTP startup.
+- `apps/backend/src/main.ts`: Allowed `https://rideos-ai--<channel>.web.app` Firebase Hosting preview origins in CORS validation.
+- `docker/cloud-run-service.yaml`: Tightened `startupProbe` (`/api/v1/health/readiness`) from `initialDelaySeconds: 15, periodSeconds: 10, failureThreshold: 20` to `initialDelaySeconds: 2, periodSeconds: 3, failureThreshold: 30` while preserving `minScale: '0'` and `cpu-throttling: 'true'` (`$0` added cost).
+- `apps/mobile/lib/core/config/app_config.dart` & `apps/mobile/.env.example`: Replaced stale `.rideos.ai` enum/comment endpoints with `http://localhost:3000/api/v1` (dev), candidate HTTPS URL (staging), and `https://rideos-ai.web.app/api/v1` (prod).
+- `scripts/puppeteer-tests/verify_web_preview_e2e.js`: Fixed Check 9 (`Staging Account Live Authentication`) to extract `data.tokens.accessToken` matching NestJS `AuthService.login` payload (`tokens.accessToken` / `accessToken`).
+
+### 20.3 Verification Evidence (Mission 01)
+
+| Check | Outcome | Observed Evidence |
+| :--- | :--- | :--- |
+| **Backend Lint, Build & Unit Tests** | **PASS** | `tsc --noEmit`, `nest build`, `jest`: **28/28 suites, 167/167 tests PASS** (includes new `database.module.spec.ts`) |
+| **Strict Flutter Analyze & Routing Tests** | **PASS** | `flutter analyze`: **No issues found (`5.0s`)**; `api_config_connectivity_test.dart`, `api_config_health_test.dart`, `production_truth_test.dart`: **41/41 PASS** |
+| **Flutter Web Release Build** | **PASS** | `./scripts/build-web.sh`: compiled `apps/mobile/build/web` (`28.8s`, Maps key injected) |
+| **Full-Stack Integration (`mongod` + NestJS + Hosting Parity Proxy + Chrome E2E)** | **PASS (`17/17`)** | Compiled `main.js` reached `/api/v1/health/readiness` HTTP `200` (`READY`, `mongodb: healthy`) in **`1.00s`**; `/api/v1/auth/register` `201`, `/api/v1/vehicles` `401`->`200`; Chrome `REQUIRE_LIVE_API=true REQUIRE_ALL_CHECKS=true`: **17/17 PASS, 0 FAIL, 0 BLOCKED, 0 SKIPPED** (`Check 3a` `200 JSON`, `Check 3b` `200 UP`, `Check 8` `401`, `Check 9` staging login `PASS`, `Check 13` `0` `api.rideos.ai` requests) |
+| **Firebase Hosting Emulator (`firebase.json`)** | **VERIFIED** | `firebase emulators:exec --only hosting` triggered `/api/** -> rideos-backend-api` rewrite (`HTTP 503` JSON from live 99% `00004-xcj` DB failure) |
+| **Live Cloud Run Candidate (`00009-4gt`)** | **PASS (Warm) / SLOW COLD** | Cold Probe #1: `HTTP 200` in **`58.29s`**; Warm Probes #2–#4: `HTTP 200` (`1.39s`, `5.56s`, `6.82s`); `/readiness`: `HTTP 200` (`1.27s`); negative `/auth/login`: **`HTTP 401` in `0.92s`** |
+| **Live `https://rideos-ai.web.app` Chrome E2E** | **BLOCKED (Undeployed)** | `17 total: 13 PASS, 0 FAIL, 3 BLOCKED` (`HTTP 404` on `/api/v1/health` & `/api/v1/auth/login` + legacy Nov 15 bundle calling `api.rideos.ai`), `1 SKIPPED` |
+| **Cloud Run Deploy Audit / Dry-Run & Canary** | **PASS** | `./docker/cloud-run-deploy.sh --audit-only` & `--dry-run`: exit `0` (0 mutations); `./scripts/test-cloud-run-deploy.sh`: **54/54 PASS**; `./scripts/test-staged-canary-rollout.sh`: **181/181 PASS** |
+| **Shell Syntax Check** | **PASS** | `bash -n scripts/*.sh docker/*.sh .github/scripts/*.sh`: exit `0` |
+
+### 20.4 Authorized Production Rollout Plan & Remaining External Blockers
+1. Deploy updated backend container via `./docker/cloud-run-deploy.sh --confirm` (`--no-traffic --tag=candidate`, plus Secret Manager provisioning if Gemini/OAuth/Twilio Verify are enabled).
+2. Promote healthy candidate off `00004-xcj` (`99%` unhealthy) via `./scripts/staged-canary-rollout.sh` (`confirm` gates: verify candidate identity -> stage promotions -> retire `00004-xcj`!).
+3. Deploy Hosting (`./scripts/build-web.sh && firebase deploy --only hosting`) so `https://rideos-ai.web.app` serves the new Web bundle and `/api/**` routes to the healthy backend, then run `REQUIRE_LIVE_API=true node scripts/puppeteer-tests/verify_web_preview_e2e.js`.
+4. **Remaining External Blockers**: Explicit operator authorization for Cloud Run/Hosting rollout; optional Azure DNS CNAME `api.rideos.ai -> ghs.googlehosted.com`; optional Secret Manager provisioning for `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, and Twilio Verify (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`).
+

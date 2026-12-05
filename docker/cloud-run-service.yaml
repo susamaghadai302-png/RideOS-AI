@@ -63,10 +63,10 @@ spec:
             httpGet:
               path: /api/v1/health/readiness
               port: 3000
-            initialDelaySeconds: 15
-            periodSeconds: 10
+            initialDelaySeconds: 2
+            periodSeconds: 3
             timeoutSeconds: 5
-            failureThreshold: 20
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /api/v1/health/liveness
