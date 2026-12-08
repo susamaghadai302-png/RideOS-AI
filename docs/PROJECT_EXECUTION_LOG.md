@@ -1746,3 +1746,37 @@ All automated test suites executed cleanly with zero failures across all compone
 3. Deploy Hosting (`./scripts/build-web.sh && firebase deploy --only hosting`) so `https://rideos-ai.web.app` serves the new Web bundle and `/api/**` routes to the healthy backend, then run `REQUIRE_LIVE_API=true node scripts/puppeteer-tests/verify_web_preview_e2e.js`.
 4. **Remaining External Blockers**: Explicit operator authorization for Cloud Run/Hosting rollout; optional Azure DNS CNAME `api.rideos.ai -> ghs.googlehosted.com`; optional Secret Manager provisioning for `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, and Twilio Verify (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`).
 
+
+---
+
+## 21. Milestone 1: PR #7 Merge & Production Cutover (2026-12-08)
+
+### 21.1 Git & Working Tree Hygiene
+- Restored all 77 deleted `.md` files and reset `README.md` (`git checkout -- .`), achieving a clean working tree at `387be707ab4e32a73a6d077ac4341a31a40dccdc`.
+- Merged `origin/integration/production-recovery-consolidation` (`387be70`) into `main` via `--no-ff` (`f0f01e01eee04bd4d7beb5edddfe46a96150afa7`) and pushed `origin/main` (`HEAD` == `origin/main` == `f0f01e01eee04bd4d7beb5edddfe46a96150afa7`).
+
+### 21.2 Cloud Run Candidate Deployment (`rideos-backend-api-00015-nir`)
+- Secret Manager audit (`gcloud secrets list`): Confirmed `rideos-google-maps-api-key`, `rideos-google-routes-api-key`, `rideos-jwt-refresh-secret`, `rideos-jwt-secret`, `rideos-mongo-uri` present; `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, `APPLE_CLIENT_ID`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` remain unprovisioned.
+- `./docker/cloud-run-deploy.sh --audit-only` -> exit `0`; `./docker/cloud-run-deploy.sh --dry-run` -> exit `0`.
+- `./docker/cloud-run-deploy.sh --confirm` built `us-central1-docker.pkg.dev/rideos-ai/rideos-repo/rideos-backend-api@sha256:a5ee2a2ac3b1a8f9d194a49dd927df12809bac997603eb8ebd7cf28e32573010` and deployed **`rideos-backend-api-00015-nir`** (`0%` traffic, `tag: candidate`, `minScale: '0'`, `cpu-throttling: 'true'`, Direct VPC `rideos-vpc`/`rideos-cloudrun-subnet` `all-traffic`).
+- Direct candidate probes on `rideos-backend-api-00015-nir`:
+  - `/api/v1/health/readiness`: `HTTP 200` (`1.26s`, `0.72s`, `status: READY`, `mongodb: healthy`)
+  - `/api/v1/health`: `HTTP 200` (`1.06s`, `status: UP`)
+  - `/api/v1/auth/login` (negative auth): `HTTP 401` (`0.89s`, `Invalid email or password`)
+  - `/api/v1/ai/assistant/status` (unauthenticated): `HTTP 401` (`0.68s`, `Authentication token missing or invalid`)
+
+### 21.3 Staged Canary Promotion (`5 -> 25 -> 50 -> 100`) & Retirement of `00004-xcj`
+- Initial `stage 5 --confirm` triggered an automatic safe rollback (`00004-xcj=99, 00009-4gt=1`) after 5/5 `HTTP 000` sample timeouts (`curl -m 10`); Cloud Logging (`04:58:42Z`–`04:58:57Z`) confirmed `00009-4gt` (`minScale: 0`) was in its ~58s cold-start/startup-probe sequence.
+- After warming `PROD_URL` (`HTTP 200`, `0.764s`) and `CANDIDATE_TAG_URL` (`HTTP 200`, `0.683s`), `STABLE_PROD_REV=rideos-backend-api-00009-4gt CANDIDATE_REV=rideos-backend-api-00015-nir ./scripts/staged-canary-rollout.sh` passed all stages:
+  - **Stage 5%**: `00009-4gt=95%, 00015-nir=5%` — 5/5 `HTTP 200`, avg latency `648ms`, Cloud Logging clean.
+  - **Stage 25%**: `00009-4gt=75%, 00015-nir=25%` — avg latency `755ms`, Cloud Logging clean.
+  - **Stage 50%**: `00009-4gt=50%, 00015-nir=50%` — avg latency `728ms`, Cloud Logging clean.
+  - **Stage 100%**: `00009-4gt=0%, 00015-nir=100%` — 5/5 `HTTP 200`, avg latency `670ms`, Cloud Logging clean, `.cloud-run-baseline` updated to `rideos-backend-api-00015-nir`.
+- Verified `gcloud run services describe rideos-backend-api --region=us-central1`: `100%` traffic on `rideos-backend-api-00015-nir`, `rideos-backend-api-00004-xcj` permanently retired (`0%`).
+
+### 21.4 Firebase Hosting Deployment & Live E2E Verification
+- `./scripts/build-web.sh && firebase deploy --only hosting --project rideos-ai`: Built `apps/mobile/build/web` (`29.2s`) and deployed `80` files to `https://rideos-ai.web.app`.
+- Direct live checks on `https://rideos-ai.web.app`:
+  - `GET /api/v1/health`: `HTTP 200` (`0.826s`, `status: UP`, `ready: true`, `mongodb: healthy`).
+  - `POST /api/v1/auth/login` (invalid credentials): `HTTP 401` (`0.831s`, `Invalid email or password`).
+- `REQUIRE_LIVE_API=true node scripts/puppeteer-tests/verify_web_preview_e2e.js`: **16 PASS, 0 FAIL, 0 BLOCKED, 1 SKIPPED** (Check 9 `Staging Account Live Authentication` skipped because `STAGING_RIDER_EMAIL` is not set in environment). Confirmed `/api/v1/health` `HTTP 200 JSON`, `/api/v1/auth/login` `HTTP 401`, `0` requests to `api.rideos.ai`, and `0` critical script/asset errors.
