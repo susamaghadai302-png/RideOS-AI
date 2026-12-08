@@ -1,7 +1,7 @@
 enum AppEnvironment {
-  development('DEV', 'https://dev-api.rideos.ai'),
-  staging('STG', 'https://stg-api.rideos.ai'),
-  production('PROD', 'https://api.rideos.ai');
+  development('DEV', 'http://localhost:3000/api/v1'),
+  staging('STG', 'https://candidate---rideos-backend-api-aeoxwaaccq-uc.a.run.app/api/v1'),
+  production('PROD', 'https://rideos-ai.web.app/api/v1');
 
   final String name;
   final String apiBaseUrl;

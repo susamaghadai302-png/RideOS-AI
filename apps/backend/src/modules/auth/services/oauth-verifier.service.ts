@@ -30,6 +30,52 @@ export class OAuthVerifierService {
   constructor(private readonly configService: ConfigService) {}
 
   /**
+   * Resolves required OAuth client ID audience(s) or fails closed if unconfigured.
+   */
+  private getRequiredAudiences(envKey: 'GOOGLE_CLIENT_ID' | 'APPLE_CLIENT_ID', providerLabel: string): string[] {
+    const raw = (this.configService.get<string>(envKey) || process.env[envKey] || '').trim();
+    const audiences = raw
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (audiences.length === 0) {
+      throw new UnauthorizedException(`${providerLabel} OAuth client ID is not configured`);
+    }
+    return audiences;
+  }
+
+  /**
+   * Validates standard OIDC/JWT claims before trusting profile fields or email.
+   */
+  private assertStandardJwtClaims(
+    header: Record<string, unknown>,
+    payload: Record<string, unknown>,
+    options: {
+      providerLabel: string;
+      tokenLabel: string;
+      validIssuers: string[];
+      expectedAudiences: string[];
+    },
+  ): void {
+    if (header.alg !== 'RS256') {
+      throw new UnauthorizedException(`Unsupported ${options.tokenLabel} signing algorithm`);
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+      throw new UnauthorizedException(`${options.tokenLabel} is expired or missing an expiry`);
+    }
+    if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
+      throw new UnauthorizedException(`${options.tokenLabel} is missing the subject claim`);
+    }
+    if (typeof payload.iss !== 'string' || !options.validIssuers.includes(payload.iss)) {
+      throw new UnauthorizedException(`Invalid ${options.providerLabel} token issuer: ${String(payload.iss)}`);
+    }
+    if (typeof payload.aud !== 'string' || !options.expectedAudiences.includes(payload.aud)) {
+      throw new UnauthorizedException(`${options.providerLabel} token audience mismatch`);
+    }
+  }
+
+  /**
    * Cryptographically verifies a Google OAuth ID Token using Google's public JWKS or TokenInfo endpoint
    */
   async verifyGoogleIdToken(idToken: string): Promise<VerifiedOAuthUser> {
@@ -38,6 +84,7 @@ export class OAuthVerifierService {
     }
 
     const trimmedToken = idToken.trim();
+    const expectedAudiences = this.getRequiredAudiences('GOOGLE_CLIENT_ID', 'Google');
 
     // 1. Try cryptographic JWKS verification first
     try {
@@ -46,22 +93,12 @@ export class OAuthVerifierService {
         const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
         const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
 
-        // Verify standard claims
-        const nowSec = Math.floor(Date.now() / 1000);
-        if (payload.exp && payload.exp < nowSec) {
-          throw new UnauthorizedException('Google ID token has expired');
-        }
-
-        const validIssuers = ['accounts.google.com', 'https://accounts.google.com'];
-        if (!validIssuers.includes(payload.iss)) {
-          throw new UnauthorizedException(`Invalid Google token issuer: ${payload.iss}`);
-        }
-
-        const configuredAudience =
-          this.configService.get<string>('GOOGLE_CLIENT_ID') || process.env.GOOGLE_CLIENT_ID;
-        if (configuredAudience && payload.aud !== configuredAudience) {
-          throw new UnauthorizedException(`Google token audience mismatch: ${payload.aud}`);
-        }
+        this.assertStandardJwtClaims(header, payload, {
+          providerLabel: 'Google',
+          tokenLabel: 'Google ID token',
+          validIssuers: ['accounts.google.com', 'https://accounts.google.com'],
+          expectedAudiences,
+        });
 
         // Fetch Google JWKS
         const jwks = await this.getGoogleJwks();
@@ -70,8 +107,11 @@ export class OAuthVerifierService {
         if (matchingKey) {
           const isValid = this.verifyJwtSignature(parts[0], parts[1], parts[2], matchingKey);
           if (isValid) {
-            if (!payload.email) {
+            if (!payload.email || typeof payload.email !== 'string') {
               throw new UnauthorizedException('Google ID token payload does not contain an email claim');
+            }
+            if (payload.email_verified !== true && payload.email_verified !== 'true') {
+              throw new UnauthorizedException('Google ID token email is not verified');
             }
             return {
               email: payload.email.trim().toLowerCase(),
@@ -101,20 +141,25 @@ export class OAuthVerifierService {
       }
 
       const data = await res.json();
-      if (!data.email) {
+      if (!data.email || typeof data.email !== 'string') {
         throw new UnauthorizedException('Google token validation response is missing verified email');
       }
 
-      const configuredAudience =
-        this.configService.get<string>('GOOGLE_CLIENT_ID') || process.env.GOOGLE_CLIENT_ID;
-      if (configuredAudience && data.aud !== configuredAudience) {
-        throw new UnauthorizedException(`Google token audience mismatch: ${data.aud}`);
+      if (typeof data.aud !== 'string' || !expectedAudiences.includes(data.aud)) {
+        throw new UnauthorizedException('Google token audience mismatch');
+      }
+      if (data.email_verified !== true && data.email_verified !== 'true') {
+        throw new UnauthorizedException('Google OAuth response email is not verified');
+      }
+      const subject = data.sub || data.user_id;
+      if (typeof subject !== 'string' || !subject.trim()) {
+        throw new UnauthorizedException('Google OAuth response is missing the subject claim');
       }
 
       return {
         email: data.email.trim().toLowerCase(),
         fullName: data.name || data.given_name || null,
-        sub: data.sub || data.user_id,
+        sub: subject,
         provider: 'google',
       };
     } catch (err: any) {
@@ -132,6 +177,7 @@ export class OAuthVerifierService {
     }
 
     const trimmedToken = identityToken.trim();
+    const expectedAudiences = this.getRequiredAudiences('APPLE_CLIENT_ID', 'Apple');
     const parts = trimmedToken.split('.');
     if (parts.length !== 3) {
       throw new BadRequestException('Malformed Apple identity token JWT');
@@ -146,20 +192,15 @@ export class OAuthVerifierService {
       throw new BadRequestException('Invalid Base64URL encoding in Apple identity token');
     }
 
-    // 1. Verify claims
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (payload.exp && payload.exp < nowSec) {
-      throw new UnauthorizedException('Apple identity token has expired');
-    }
-
-    if (payload.iss !== 'https://appleid.apple.com') {
-      throw new UnauthorizedException(`Invalid Apple identity token issuer: ${payload.iss}`);
-    }
-
-    const configuredAudience =
-      this.configService.get<string>('APPLE_CLIENT_ID') || process.env.APPLE_CLIENT_ID;
-    if (configuredAudience && payload.aud !== configuredAudience) {
-      throw new UnauthorizedException(`Apple token audience mismatch: ${payload.aud}`);
+    // 1. Verify standard claims before trusting identity or email.
+    this.assertStandardJwtClaims(header, payload, {
+      providerLabel: 'Apple',
+      tokenLabel: 'Apple identity token',
+      validIssuers: ['https://appleid.apple.com'],
+      expectedAudiences,
+    });
+    if (payload.email && payload.email_verified !== true && payload.email_verified !== 'true') {
+      throw new UnauthorizedException('Apple identity token email is not verified');
     }
 
     // 2. Verify signature with Apple JWKS

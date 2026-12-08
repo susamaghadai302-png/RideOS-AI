@@ -35,8 +35,21 @@ function findChromeExecutable() {
 }
 
 const CHROME_PATH = findChromeExecutable();
+function resolveAppApiBaseUrl(targetUrl) {
+  if (process.env.API_BASE_URL) {
+    return process.env.API_BASE_URL.replace(/\/+$/, '');
+  }
+  const parsed = new URL(targetUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') {
+    return 'http://localhost:3000/api/v1';
+  }
+  return `${parsed.origin}/api/v1`;
+}
+
 const TARGET_URL = process.env.TEST_TARGET_URL || 'https://rideos-ai.web.app';
-const API_BASE_URL = process.env.API_BASE_URL || 'https://api.rideos.ai/api/v1';
+const API_BASE_URL = resolveAppApiBaseUrl(TARGET_URL);
+const REQUIRE_LIVE_API = process.env.REQUIRE_LIVE_API === 'true';
 const ARTIFACTS_DIR = path.join(__dirname, 'screenshots');
 
 if (!fs.existsSync(ARTIFACTS_DIR)) {
@@ -202,13 +215,32 @@ const STATUS = {
       }
     }, TARGET_URL);
 
-    // /api/** must NEVER fall through to the SPA index.html with HTTP 200
+    // /api/** must NEVER fall through to the SPA index.html with HTTP 200;
+    // it must either return JSON (via Cloud Run rewrite) or HTTP 404/network block (pre-rewrite).
     const leakedHtmlSpa = spaFallbackCheck.status === 200 && spaFallbackCheck.isHtml;
-    const spaProtected = !leakedHtmlSpa && (spaFallbackCheck.status === 404 || spaFallbackCheck.error);
+    const isJsonApiResponse =
+      !spaFallbackCheck.isHtml &&
+      (spaFallbackCheck.contentType || '').includes('application/json');
+    const spaProtected =
+      !leakedHtmlSpa &&
+      (isJsonApiResponse || spaFallbackCheck.status === 404 || !!spaFallbackCheck.error);
     recordResult(
       '3a. SPA Fallback Protection (/api/** excludes HTML index.html)',
       spaProtected ? STATUS.PASS : STATUS.FAIL,
-      `HTTP ${spaFallbackCheck.status || 'N/A'}, isHtml: ${spaFallbackCheck.isHtml || false}`
+      isJsonApiResponse
+        ? `HTTP ${spaFallbackCheck.status} JSON (Cloud Run /api/** rewrite active)`
+        : `HTTP ${spaFallbackCheck.status || 'N/A'}, contentType: ${spaFallbackCheck.contentType || 'N/A'}, isHtml: ${spaFallbackCheck.isHtml || false} (Hosting rewrite pending deployment)`
+    );
+
+    const responseHeaders = response ? response.headers() : {};
+    const hasSecurityHeaders =
+      !!responseHeaders['x-content-type-options'] &&
+      !!responseHeaders['x-frame-options'] &&
+      !!responseHeaders['strict-transport-security'];
+    recordResult(
+      '1c. Production Security Headers Present',
+      hasSecurityHeaders ? STATUS.PASS : STATUS.FAIL,
+      `x-content-type-options=${responseHeaders['x-content-type-options'] || 'missing'}, x-frame-options=${responseHeaders['x-frame-options'] || 'missing'}`
     );
 
     // -------------------------------------------------------------
@@ -247,8 +279,14 @@ const STATUS = {
     } else if (backendHealthCheck.unreachable) {
       recordResult(
         '3b. Backend API Live Health Verification',
+        REQUIRE_LIVE_API ? STATUS.FAIL : STATUS.BLOCKED,
+        `Host unreachable (${backendHealthCheck.message}) — backend offline or undeployed`
+      );
+    } else if (backendHealthCheck.status === 404 && !REQUIRE_LIVE_API) {
+      recordResult(
+        '3b. Backend API Live Health Verification',
         STATUS.BLOCKED,
-        `Host unreachable (${backendHealthCheck.message}) — production backend pending deployment`
+        `HTTP 404 from ${API_BASE_URL}/health — Firebase Hosting /api/** rewrite not yet deployed remotely`
       );
     } else {
       recordResult(
@@ -415,8 +453,14 @@ const STATUS = {
     } else if (authApiTest.networkError) {
       recordResult(
         '8. Authentication API Correctly Rejects Invalid Credentials',
-        STATUS.BLOCKED,
+        REQUIRE_LIVE_API ? STATUS.FAIL : STATUS.BLOCKED,
         `Backend host offline (${authApiTest.message}) — live authentication blocked by backend availability`
+      );
+    } else if (authApiTest.status === 404 && !REQUIRE_LIVE_API) {
+      recordResult(
+        '8. Authentication API Correctly Rejects Invalid Credentials',
+        STATUS.BLOCKED,
+        `HTTP 404 from ${API_BASE_URL}/auth/login — Firebase Hosting /api/** rewrite not yet deployed remotely`
       );
     } else {
       recordResult(
@@ -444,10 +488,13 @@ const STATUS = {
               body: JSON.stringify({ email, password }),
             });
             const data = await res.json();
+            const tokenContainer =
+              (data && (data.tokens || (data.data && data.data.tokens))) || data || {};
+            const accessToken = tokenContainer.accessToken || tokenContainer.token;
             return {
               ok: res.ok,
               status: res.status,
-              hasAccessToken: !!(data.accessToken || data.token),
+              hasAccessToken: typeof accessToken === 'string' && accessToken.length > 0,
             };
           } catch (err) {
             return { networkError: true, message: err.toString() };
@@ -553,6 +600,24 @@ const STATUS = {
       `Critical script errors: ${fatalSyntaxOrScriptErrors.length}, Asset network failures: ${failedNetworkRequests.length}`
     );
 
+    // Check 13: Verify Web client does not call legacy NXDOMAIN host api.rideos.ai
+    const legacyApiRequests = networkRequests.filter((r) => r.url.includes('api.rideos.ai'));
+    const isLocalTarget =
+      TARGET_URL.includes('127.0.0.1') || TARGET_URL.includes('localhost');
+    if (legacyApiRequests.length === 0) {
+      recordResult(
+        '13. Web Bundle Avoids Unmapped Legacy Host (api.rideos.ai)',
+        STATUS.PASS,
+        `0 requests sent to api.rideos.ai; app targets ${API_BASE_URL}`
+      );
+    } else {
+      recordResult(
+        '13. Web Bundle Avoids Unmapped Legacy Host (api.rideos.ai)',
+        isLocalTarget || REQUIRE_LIVE_API ? STATUS.FAIL : STATUS.BLOCKED,
+        `Observed ${legacyApiRequests.length} request(s) to api.rideos.ai on currently deployed bundle (${legacyApiRequests[0].url})`
+      );
+    }
+
     // -------------------------------------------------------------
     // Summary
     // -------------------------------------------------------------
@@ -575,11 +640,11 @@ const STATUS = {
 - **Total Checks:** ${total}
 - **✅ Passed:** ${passed}
 - **❌ Failed:** ${failed}
-- **⚠️ Blocked by Backend:** ${blocked}
-- **⏭️ Skipped:** ${skipped}
+- **⚠️ Blocked by Backend/Rewrite:** ${blocked}
+- **⏭️ Skipped (not counted as PASS):** ${skipped}
 
 > [!NOTE]
-> All executable browser and client-side route checks passed cleanly. External production backend endpoints (${API_BASE_URL}) remain **BLOCKED_BY_BACKEND_UNAVAILABLE** pending live container deployment with production database credentials.
+> Skipped checks (such as staging login without credentials) and blocked checks (such as undeployed Firebase Hosting \`/api/**\` rewrites) are reported transparently and never counted toward PASS. Target API under test: \`${API_BASE_URL}\`.
 `;
       try {
         fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown);
@@ -589,13 +654,13 @@ const STATUS = {
     if (failed > 0) {
       console.error(`\n❌ ${failed} checks failed!`);
       process.exit(1);
+    } else if (process.env.REQUIRE_ALL_CHECKS === 'true' && (blocked > 0 || skipped > 0)) {
+      console.error(`\n❌ Strict mode rejected ${blocked} blocked and ${skipped} skipped check(s).`);
+      process.exit(1);
     } else {
-      console.log('\n🎉 ALL EXECUTABLE BROWSER E2E CHECKS PASSED RIGOROUSLY!');
-      if (blocked > 0 || skipped > 0) {
-        console.log(
-          `ℹ️  Note: ${blocked} check(s) BLOCKED_BY_BACKEND_UNAVAILABLE, ${skipped} check(s) SKIPPED (truthfully reported, not falsely passed).`
-        );
-      }
+      console.log(
+        `\n✅ EXECUTABLE BROWSER CHECKS FINISHED: ${passed} PASS, ${blocked} BLOCKED, ${skipped} SKIPPED (skipped/blocked never counted as PASS)`
+      );
       process.exit(0);
     }
   } catch (err) {

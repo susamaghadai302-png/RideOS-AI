@@ -85,31 +85,38 @@
       } else {
         // Asynchronously query authorized client key from RideOS backend
         var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-        var apiBase = isLocal ? 'http://localhost:3000/api/v1' : 'https://api.rideos.ai/api/v1';
+        var endpoints = isLocal
+          ? ['http://localhost:3000/api/v1/maps/client-key']
+          : ['/api/v1/maps/client-key'];
 
-        fetch(apiBase + '/maps/client-key', {
-          headers: { 'Accept': 'application/json' },
-          signal: AbortSignal.timeout(3000)
-        })
-        .then(function(res) {
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          var contentType = res.headers.get('content-type') || '';
-          if (!contentType.includes('application/json')) throw new Error('Non-JSON response');
-          return res.json();
-        })
-        .then(function(data) {
-          if (data && data.apiKey && data.apiKey.trim() !== '') {
-            window.__RIDEOS_GOOGLE_MAPS_API_KEY__ = data.apiKey;
-            loadMapsScript(data.apiKey);
-          } else {
-            console.warn('[RideOS Maps] Backend returned empty Maps API key.');
+        (function tryNextEndpoint(idx) {
+          if (idx >= endpoints.length) {
+            console.warn('[RideOS Maps] Asynchronous key resolution exhausted all configured endpoints.');
             window.__gmaps_status__ = 'unconfigured';
+            return;
           }
-        })
-        .catch(function(err) {
-          console.warn('[RideOS Maps] Asynchronous key resolution skipped: ' + err.message);
-          window.__gmaps_status__ = 'unconfigured';
-        });
+          fetch(endpoints[idx], {
+            headers: { 'Accept': 'application/json' },
+            signal: AbortSignal.timeout(3000)
+          })
+          .then(function(res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            var contentType = res.headers.get('content-type') || '';
+            if (!contentType.includes('application/json')) throw new Error('Non-JSON response');
+            return res.json();
+          })
+          .then(function(data) {
+            if (data && data.apiKey && data.apiKey.trim() !== '') {
+              window.__RIDEOS_GOOGLE_MAPS_API_KEY__ = data.apiKey;
+              loadMapsScript(data.apiKey);
+            } else {
+              tryNextEndpoint(idx + 1);
+            }
+          })
+          .catch(function() {
+            tryNextEndpoint(idx + 1);
+          });
+        })(0);
       }
     })();
   </script>

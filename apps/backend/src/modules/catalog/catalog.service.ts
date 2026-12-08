@@ -11,11 +11,20 @@ export class CatalogService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    try {
-      await this.seedProducts();
-    } catch (err: any) {
-      console.warn(`[CatalogService] Initial product seeding deferred (database unavailable): ${err?.message || err}`);
+    const runSeed = () =>
+      this.seedProducts().catch((err: any) => {
+        console.warn(
+          `[CatalogService] Initial product seeding deferred (database unavailable): ${err?.message || err}`,
+        );
+      });
+
+    // Never block Cloud Run port binding waiting on Atlas SRV warmup during production cold start.
+    if (process.env.NODE_ENV === 'production') {
+      void runSeed();
+      return;
     }
+
+    await runSeed();
   }
 
   async getActiveProducts(): Promise<Product[]> {

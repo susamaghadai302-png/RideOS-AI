@@ -12,12 +12,14 @@ spec:
         autoscaling.knative.dev/minScale: '0'
         autoscaling.knative.dev/maxScale: '10'
         run.googleapis.com/cpu-throttling: 'true'
+        run.googleapis.com/network-interfaces: '[{"network":"rideos-vpc","subnetwork":"rideos-cloudrun-subnet"}]'
+        run.googleapis.com/vpc-access-egress: all-traffic
     spec:
       containerConcurrency: 80
       timeoutSeconds: 300
       serviceAccountName: rideos-backend-runner@rideos-ai.iam.gserviceaccount.com
       containers:
-        - image: us-central1-docker.pkg.dev/rideos-ai/rideos-repo/rideos-backend-api:4f7577e
+        - image: us-central1-docker.pkg.dev/rideos-ai/rideos-repo/rideos-backend-api:e0eb4f8
           ports:
             - name: http1
               containerPort: 3000
@@ -59,14 +61,23 @@ spec:
                   key: latest
           startupProbe:
             httpGet:
-              path: /api/v1/health/liveness
+              path: /api/v1/health/readiness
               port: 3000
-            initialDelaySeconds: 10
-            periodSeconds: 10
-            failureThreshold: 3
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /api/v1/health/liveness
               port: 3000
             periodSeconds: 15
+            timeoutSeconds: 3
             failureThreshold: 3
+  # Traffic Management Architecture:
+  # Production traffic allocations are dynamically managed and verified by scripts/staged-canary-rollout.sh.
+  # Deployments use --no-traffic --tag=candidate to preserve running canary splits without hardcoded revision IDs.
+  traffic:
+    - latestRevision: true
+      percent: 0
+      tag: candidate
